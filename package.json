@@ -74,7 +74,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@graphql-codegen/core": "^6.2.2",
+    "@graphql-codegen/core": "^7.0.0",
     "@graphql-codegen/typed-document-node": "^8.0.0",
     "@graphql-codegen/typescript-operations": "^7.0.0",
     "@modelcontextprotocol/client": "^2.5.0",
