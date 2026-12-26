@@ -19,7 +19,7 @@ export const raiseAppeal = defineTool({
   title: 'Appeal the grade of my report',
   description:
     'Appeal the grade (assessed severity and reward) of one of the signed-in researcher’s own reports on a ' +
-    'bug bounty programme (a vulnerability disclosure programme’s grade is final and cannot be appealed). ' +
+    'bug bounty programme (on a vulnerability disclosure programme the grade is final). ' +
     'BugSecure, as the appointed neutral third party, re-examines the grade (an assessor other than the ' +
     'grader); the organisation sees the grounds. An appeal cannot be withdrawn from here, and the number ' +
     'of appeals per report is limited, so only call this when the user explicitly asked to appeal; they ' +

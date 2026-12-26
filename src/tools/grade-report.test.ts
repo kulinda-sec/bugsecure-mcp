@@ -318,8 +318,7 @@ describe('grade_report', () => {
       /On a bug bounty programme [^.]*either side may appeal it [^.]*a CRITICAL grade is provisional/,
     );
     expect(tool?.description).toContain(
-      'On a vulnerability disclosure programme nothing pays: the grade is final at once, with no ' +
-        'certificate and no appeal.',
+      'On a vulnerability disclosure programme nothing pays and the grade is final at once.',
     );
     const severity = (tool?.inputSchema.properties as Record<string, { description?: string }>).severity;
     expect(severity?.description).toBe(

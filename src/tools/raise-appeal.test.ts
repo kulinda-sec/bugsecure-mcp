@@ -67,8 +67,7 @@ describe('raise_appeal', () => {
     harness = await connectTools({ graphql: fakeGraphQL({}), grantedScopes: ['reports:write'] });
     const tool = (await harness.client.listTools()).tools.find((t) => t.name === 'raise_appeal');
     expect(tool?.description).toContain(
-      'own reports on a bug bounty programme (a vulnerability disclosure programme’s grade is final and ' +
-        'cannot be appealed)',
+      'own reports on a bug bounty programme (on a vulnerability disclosure programme the grade is final).',
     );
   });
 
