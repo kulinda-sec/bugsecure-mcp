@@ -1,5 +1,9 @@
+import { readFileSync } from 'node:fs';
+
+import { buildSchema, parse, validate } from 'graphql';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { PRUNED_SCHEMA_PATH } from '../../scripts/lib/operations.ts';
 import {
   FAKE_WEB_URL,
   fakeAgentApprovals,
@@ -12,8 +16,15 @@ import { SAMPLE_ARGS } from '../../test/helpers/sample-args.js';
 import { connectTools, type Harness, textOf } from '../../test/helpers/tool-harness.js';
 import { BugSecureError } from '../errors.js';
 import { mapGraphQLErrors } from '../graphql/errors.js';
+import { GetGradeReviewStateDocument, GradeReportDocument } from '../graphql/generated.js';
 
 const ARGS = SAMPLE_ARGS.grade_report ?? {};
+const CRITICAL = {
+  ...ARGS,
+  severity: 'CRITICAL',
+  cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H',
+  cvssScore: 10,
+};
 /** grade:write, plus profile:read for the staff check and triage:read for the report lookup. */
 const GRADER = ['grade:write', 'profile:read', 'triage:read'] as const;
 
@@ -97,28 +108,78 @@ describe('grade_report', () => {
     expect(withoutLookups(graphql.calls)[0]?.variables).toMatchObject(expected);
   });
 
-  it('reports an organization’s CRITICAL grade as provisional', async () => {
-    const { graphql } = api(() => ({ adjudicateReport: null }));
+  it('reports an organization’s CRITICAL grade as provisional when the API says it awaits review', async () => {
+    const { graphql } = api(() => ({ adjudicateReport: null }), {
+      GetGradeReviewState: () => ({ reportAdjudication: { awaitingCriticalReview: true } }),
+    });
     harness = await connectTools({ graphql, grantedScopes: [...GRADER], viewerId: 'triager-1' });
 
-    const result = await harness.call('grade_report', {
-      ...ARGS,
-      severity: 'CRITICAL',
-      cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H',
-      cvssScore: 10,
-    });
+    const result = await harness.call('grade_report', CRITICAL);
 
     expect(result.isError).toBeFalsy();
     expect(result.structuredContent).toEqual({ outcome: 'AWAITING_CRITICAL_REVIEW', certificate: null });
+    // The grade is read back once it is recorded, never before.
+    expect(withoutLookups(graphql.calls).map((c) => [c.operation, c.variables.reportId])).toEqual([
+      ['GradeReport', undefined],
+      ['GetGradeReviewState', 'r1'],
+    ]);
   });
 
-  it('reports a grade the grid does not pay', async () => {
+  // A vulnerability disclosure programme: no reward, no review, no appeal. The API issues no
+  // certificate for the Critical, and the grade recorded awaits nothing.
+  it('reports a CRITICAL grade that awaits no review as final, with nothing owed', async () => {
+    const { graphql } = api(() => ({ adjudicateReport: null }), {
+      GetGradeReviewState: () => ({ reportAdjudication: { awaitingCriticalReview: false } }),
+    });
+    harness = await connectTools({ graphql, grantedScopes: [...GRADER], viewerId: 'triager-1' });
+
+    const result = await harness.call('grade_report', CRITICAL);
+
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toEqual({ outcome: 'NO_REWARD_PAYABLE', certificate: null });
+  });
+
+  it('says the grade WAS recorded when whether it awaits review cannot be read back', async () => {
+    const unreadable: OperationHandler[] = [
+      () => {
+        throw new BugSecureError('UPSTREAM_UNAVAILABLE', 'The BugSecure API timed out.');
+      },
+      () => ({ reportAdjudication: null }),
+    ];
+    for (const read of unreadable) {
+      const { graphql } = api(() => ({ adjudicateReport: null }), { GetGradeReviewState: read });
+      harness = await connectTools({ graphql, grantedScopes: [...GRADER], viewerId: 'triager-1' });
+
+      const result = await harness.call('grade_report', CRITICAL);
+
+      expect(result.isError).toBe(true);
+      const text = textOf(result);
+      expect(text).toContain('The grade WAS recorded and issued no certificate');
+      expect(text).toContain('get_org_report');
+      expect(text).toContain('do not retry');
+      expect(withoutLookups(graphql.calls).filter((c) => c.operation === 'GradeReport')).toHaveLength(1);
+      await harness.close();
+      harness = undefined;
+    }
+  });
+
+  it('reports a grade the grid does not pay, without reading it back', async () => {
     const { graphql } = api(() => ({ adjudicateReport: null }));
     harness = await connectTools({ graphql, grantedScopes: [...GRADER], viewerId: 'triager-1' });
 
     const result = await harness.call('grade_report', { ...ARGS, severity: 'INFORMATIVE' });
 
     expect(result.structuredContent).toEqual({ outcome: 'NO_REWARD_PAYABLE', certificate: null });
+    expect(withoutLookups(graphql.calls).map((c) => c.operation)).toEqual(['GradeReport']);
+  });
+
+  it('sends documents that validate against the vendored schema', () => {
+    // Whether a Critical awaits review is read from a field every API version serves, never from
+    // the programme's kind: one field an API lacks fails the whole document.
+    const schema = buildSchema(readFileSync(PRUNED_SCHEMA_PATH, 'utf8'));
+    for (const document of [GradeReportDocument, GetGradeReviewStateDocument]) {
+      expect(validate(schema, parse(document.toString()))).toEqual([]);
+    }
   });
 
   it('rejects invalid arguments before registering anything or calling the API', async () => {

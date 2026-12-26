@@ -1,6 +1,7 @@
 # Tool: grade_report (grade:write) — grade a report as the organization that owns it.
-# Returns null when no certificate issues: an organization's Critical grade waits
-# on BugSecure's review, and a severity the grid does not pay issues none.
+# Returns null when no certificate issues: an organization's Critical grade on a
+# bug bounty programme waits on BugSecure's review, and a severity the grid does
+# not pay (every severity, on a vulnerability disclosure programme) issues none.
 mutation GradeReport($input: AdjudicateReportInput!, $clientRequestId: String!) {
   adjudicateReport(input: $input, clientRequestId: $clientRequestId) {
     id
@@ -16,5 +17,14 @@ mutation GradeReport($input: AdjudicateReportInput!, $clientRequestId: String!) 
     issuedAt
     appealClosesAt
     dueAt
+  }
+}
+
+# The grade just recorded (triage:read), read when a Critical issued no
+# certificate: the API says whether it waits on BugSecure's review (a bug bounty
+# programme) or is final at once (a vulnerability disclosure programme).
+query GetGradeReviewState($reportId: ID!) {
+  reportAdjudication(reportId: $reportId) {
+    awaitingCriticalReview
   }
 }

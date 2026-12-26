@@ -3,6 +3,8 @@ import * as z from 'zod';
 import { BugSecureError } from '../errors.js';
 import type { AdjudicationSide } from '../graphql/generated.js';
 import {
+  type GetGradeReviewStateQuery,
+  GetGradeReviewStateDocument,
   type GetReportRefQuery,
   GetReportRefDocument,
   GetViewerRolesDocument,
@@ -33,6 +35,46 @@ const readRef =
   (context: ToolContext, reportId: string): (() => Promise<GetReportRefQuery>) =>
   () =>
     context.graphql.request(GetReportRefDocument, { id: reportId }, { signal: context.signal });
+
+/**
+ * Whether the organisation's CRITICAL grade just recorded waits on BugSecure's review, as the API
+ * says: on a bug bounty programme it does, on a vulnerability disclosure programme it is final at
+ * once. Read from the grade itself, which every API version serves (not from the programme's kind).
+ * The grade is already recorded: an unreadable answer is said as such, never guessed.
+ */
+const awaitsCriticalReview = async (
+  context: Pick<ToolContext, 'graphql' | 'signal' | 'logger'>,
+  reportId: string,
+): Promise<boolean> => {
+  const unread = (cause?: unknown): BugSecureError =>
+    new BugSecureError(
+      'UPSTREAM_ERROR',
+      'The grade WAS recorded and issued no certificate, but BugSecure did not say whether it awaits its ' +
+        'review: on a bug bounty programme an organisation’s Critical does; on a vulnerability disclosure ' +
+        'programme it is final.',
+      {
+        hint: 'Read the report with get_org_report (adjudication.awaitingCriticalReview says which) and tell the user; do not retry.',
+        cause,
+      },
+    );
+  let grade: GetGradeReviewStateQuery['reportAdjudication'];
+  try {
+    ({ reportAdjudication: grade } = await context.graphql.request(
+      GetGradeReviewStateDocument,
+      { reportId },
+      { signal: context.signal },
+    ));
+  } catch (error) {
+    if (context.signal.aborted) throw error;
+    context.logger.warn('graded, but whether the grade awaits review could not be read', { reportId });
+    throw unread(error);
+  }
+  if (grade === null) {
+    context.logger.warn('graded, but no grade is in force on the report', { reportId });
+    throw unread();
+  }
+  return grade.awaitingCriticalReview;
+};
 
 export const gradeReport = defineTool({
   name: 'grade_report',
@@ -96,8 +138,8 @@ export const gradeReport = defineTool({
     outcome: z
       .enum(OUTCOMES)
       .describe(
-        'AWAITING_CRITICAL_REVIEW: provisional until BugSecure reviews it. NO_REWARD_PAYABLE: the grid ' +
-          'pays nothing for this severity.',
+        'AWAITING_CRITICAL_REVIEW: provisional until BugSecure reviews it. NO_REWARD_PAYABLE: nothing is ' +
+          'owed; the grid pays nothing for this severity (a vulnerability disclosure programme pays none).',
       ),
     certificate: z
       .object({
@@ -140,14 +182,17 @@ export const gradeReport = defineTool({
       ],
     };
   },
-  async handler(input, { approved, signal, logger }) {
+  async handler(input, { approved, graphql, signal, logger }) {
     const { adjudicateReport: c } = await approved.part.send({ signal });
-    // Through this tool the grader is always the organization, whose CRITICAL grade never issues a
-    // certificate before BugSecure's review; any other grade without one is a severity the grid does not pay.
+    // Through this tool the grader is always the organization. Its CRITICAL grade issues no certificate
+    // either because it waits on BugSecure's review (a bug bounty programme) or because nothing pays and
+    // the grade is final (a vulnerability disclosure programme): only the API knows which, so ask it.
+    // Any other grade without a certificate is a severity the grid does not pay.
     const outcome: (typeof OUTCOMES)[number] =
       c !== null
         ? 'CERTIFICATE_ISSUED'
-        : input.severity === 'CRITICAL'
+        : input.severity === 'CRITICAL' &&
+            (await awaitsCriticalReview({ graphql, signal, logger }, input.reportId))
           ? 'AWAITING_CRITICAL_REVIEW'
           : 'NO_REWARD_PAYABLE';
     logger.info('report graded', { reportId: input.reportId, severity: input.severity, outcome });
