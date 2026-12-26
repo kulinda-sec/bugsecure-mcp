@@ -85,7 +85,9 @@ const ReportCoreSchema = z.object({
   reporter: UserRefSchema,
   triageDueAt: timestamp().nullable().describe('Grading deadline.'),
   awaitingGrade: z.boolean().describe('Ungraded and not ruled out.'),
-  isOverdue: z.boolean().describe('Awaiting a grade past the deadline: BugSecure may grade it.'),
+  isOverdue: z
+    .boolean()
+    .describe('Awaiting a grade past the deadline: on a bug bounty programme, BugSecure may grade it.'),
 });
 
 export const ReportSummarySchema = ReportCoreSchema.extend({

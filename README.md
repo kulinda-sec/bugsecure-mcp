@@ -259,8 +259,8 @@ issues no certificate and cannot be appealed. The review page on BugSecure
 shows the full grade, the report it applies to, the payout it would issue, and
 says it is binding; approving it asks for a recent sign-in. `DUPLICATE`,
 `OUT_OF_SCOPE` and `NOT_APPLICABLE` are the only statuses that stop the triage
-deadline (and are refused once a report is graded); a report left ungraded past
-its deadline may be graded by BugSecure instead.
+deadline (and are refused once a report is graded); on a bug bounty programme, a
+report left ungraded past its deadline may be graded by BugSecure instead.
 
 ## Write tools and approvals
 
