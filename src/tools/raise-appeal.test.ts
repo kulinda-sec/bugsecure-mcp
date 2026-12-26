@@ -63,6 +63,15 @@ describe('raise_appeal', () => {
     expect(result.structuredContent).toMatchObject({ appeal: { id: 'ap1', status: 'OPEN', reportId: 'r1' } });
   });
 
+  it('is described as open on bug bounty programmes only', async () => {
+    harness = await connectTools({ graphql: fakeGraphQL({}), grantedScopes: ['reports:write'] });
+    const tool = (await harness.client.listTools()).tools.find((t) => t.name === 'raise_appeal');
+    expect(tool?.description).toContain(
+      'own reports on a bug bounty programme (a vulnerability disclosure programme’s grade is final and ' +
+        'cannot be appealed)',
+    );
+  });
+
   it('rejects invalid arguments before registering anything', async () => {
     const graphql = fakeGraphQL({});
     harness = await connectTools({ graphql, grantedScopes: ['reports:write'] });

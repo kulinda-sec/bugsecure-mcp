@@ -276,6 +276,22 @@ describe('grade_report', () => {
     expect(await harness.listToolNames()).not.toContain('grade_report');
   });
 
+  it('promises an appeal and a Critical review on bug bounty programmes only', async () => {
+    harness = await connectTools({ graphql: fakeGraphQL({}), grantedScopes: [...GRADER] });
+    const tool = (await harness.client.listTools()).tools.find((t) => t.name === 'grade_report');
+    expect(tool?.description).toMatch(
+      /On a bug bounty programme [^.]*either side may appeal it [^.]*a CRITICAL grade is provisional/,
+    );
+    expect(tool?.description).toContain(
+      'On a vulnerability disclosure programme nothing pays: the grade is final at once, with no ' +
+        'certificate and no appeal.',
+    );
+    const severity = (tool?.inputSchema.properties as Record<string, { description?: string }>).severity;
+    expect(severity?.description).toBe(
+      'Assessed severity. On a bug bounty programme, CRITICAL waits on BugSecure’s review.',
+    );
+  });
+
   it('refuses a BugSecure staff account before registering anything, and before writing', async () => {
     for (const roles of [['PLATFORM_ROLE_A'], ['PLATFORM_ROLE_B', 'COMPANY_ADMIN'], ['SOME_FUTURE_ROLE']]) {
       const { graphql, approvals } = api(() => ({ adjudicateReport: certificate }), lookups({ roles }));
