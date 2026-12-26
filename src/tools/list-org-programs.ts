@@ -24,7 +24,7 @@ export const listOrgPrograms = defineTool({
           .int()
           .nullable()
           .describe(
-            'Business days to grade a report before BugSecure may take it over (bug bounty programmes only).',
+            'Business days to grade a report; on a bug bounty programme BugSecure may then take it over.',
           ),
       }),
     ),
