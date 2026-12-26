@@ -209,8 +209,8 @@ describe('grade_report', () => {
   });
 
   it('sends documents that validate against the vendored schema', () => {
-    // Whether a Critical awaits review is read from a field every API version serves, never from
-    // the programme's kind: one field an API lacks fails the whole document.
+    // The grade and its read-back, as sent, are valid against schema/bugsecure.graphql. Whether the
+    // API serves every field they select is the maintainers' schema:check against its full schema.
     const schema = buildSchema(readFileSync(PRUNED_SCHEMA_PATH, 'utf8'));
     for (const document of [GradeReportDocument, GetGradeReviewStateDocument]) {
       expect(validate(schema, parse(document.toString()))).toEqual([]);
