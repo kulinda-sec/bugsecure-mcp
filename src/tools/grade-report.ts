@@ -40,10 +40,11 @@ const readRef =
  * Whether the organisation's CRITICAL grade just recorded waits on BugSecure's review, as the API
  * says: on a bug bounty programme it does, on a vulnerability disclosure programme it is final at
  * once. Read from the grade itself, which every API version serves (not from the programme's kind).
- * The grade is already recorded: an unreadable answer is said as such, never guessed.
+ * The grade is already recorded: an answer that is unreadable, or not in by the time the call's is
+ * due, is said as such, never guessed.
  */
 const awaitsCriticalReview = async (
-  context: Pick<ToolContext, 'graphql' | 'signal' | 'logger'>,
+  context: Pick<ToolContext, 'graphql' | 'signal' | 'answerBy' | 'logger'>,
   reportId: string,
 ): Promise<boolean> => {
   const unread = (cause?: unknown): BugSecureError =>
@@ -62,7 +63,7 @@ const awaitsCriticalReview = async (
     ({ reportAdjudication: grade } = await context.graphql.request(
       GetGradeReviewStateDocument,
       { reportId },
-      { signal: context.signal },
+      { signal: context.signal, answerBy: context.answerBy },
     ));
   } catch (error) {
     if (context.signal.aborted) throw error;
@@ -185,7 +186,7 @@ export const gradeReport = defineTool({
       ],
     };
   },
-  async handler(input, { approved, graphql, signal, logger }) {
+  async handler(input, { approved, graphql, signal, answerBy, logger }) {
     const { adjudicateReport: c } = await approved.part.send({ signal });
     // Through this tool the grader is always the organization. Its CRITICAL grade issues no certificate
     // either because it waits on BugSecure's review (a bug bounty programme) or because nothing pays and
@@ -195,7 +196,7 @@ export const gradeReport = defineTool({
       c !== null
         ? 'CERTIFICATE_ISSUED'
         : input.severity === 'CRITICAL' &&
-            (await awaitsCriticalReview({ graphql, signal, logger }, input.reportId))
+            (await awaitsCriticalReview({ graphql, signal, answerBy, logger }, input.reportId))
           ? 'AWAITING_CRITICAL_REVIEW'
           : 'NO_REWARD_PAYABLE';
     logger.info('report graded', { reportId: input.reportId, severity: input.severity, outcome });

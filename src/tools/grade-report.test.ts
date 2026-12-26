@@ -163,6 +163,41 @@ describe('grade_report', () => {
     }
   });
 
+  it('reads the grade back within the call’s deadline, saying it WAS recorded when the read runs out', async () => {
+    // The approval's wait leaves time for the write and the answer only: the read after the write
+    // shares it. Here the API answers the read after the client would have given up on the call.
+    const { graphql } = api(() => ({ adjudicateReport: null }), {
+      GetGradeReviewState: () =>
+        new Promise((resolve) =>
+          setTimeout(() => {
+            resolve({ reportAdjudication: { awaitingCriticalReview: true } });
+          }, 2_000),
+        ),
+    });
+    let deadline = 0;
+    harness = await connectTools({
+      graphql,
+      grantedScopes: [...GRADER],
+      viewerId: 'triager-1',
+      timing: {
+        deadlineAt: () => (deadline = Date.now() + 1_500),
+        writeTimeoutMs: 500,
+        answerMarginMs: 500,
+        minWriteAttemptMs: 200,
+      },
+    });
+
+    const result = await harness.call('grade_report', CRITICAL);
+
+    expect(Date.now()).toBeLessThan(deadline);
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain('The grade WAS recorded and issued no certificate');
+    expect(withoutLookups(graphql.calls).map((c) => c.operation)).toEqual([
+      'GradeReport',
+      'GetGradeReviewState',
+    ]);
+  });
+
   it('reports a grade the grid does not pay, without reading it back', async () => {
     const { graphql } = api(() => ({ adjudicateReport: null }));
     harness = await connectTools({ graphql, grantedScopes: [...GRADER], viewerId: 'triager-1' });

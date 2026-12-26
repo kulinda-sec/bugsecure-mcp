@@ -89,6 +89,12 @@ export interface ToolContext {
   readonly graphql: GraphQLClient;
   /** Aborted when the client cancels the call; pass it to `graphql.request` and `send`. */
   readonly signal: AbortSignal;
+  /**
+   * When the call's API answers are due (absolute, ms): its deadline less the time kept to send the
+   * result. The approved write is bounded by it, and the approval's wait leaves time for that write
+   * only: pass it with `signal` to a read made after the write (`{ signal, answerBy }`).
+   */
+  readonly answerBy: number;
   readonly logger: Logger;
   /** Scopes on this session's token (always includes the tool's `requiredScopes`). */
   readonly granted: ReadonlySet<Scope>;
@@ -464,6 +470,10 @@ export const partKey = (base: string, index: number, count: number): string => {
   return count === 1 ? base : partRequestId(base, index);
 };
 
+/** When a call's API answers are due: its deadline less the time kept to send the result. */
+const answerDue = (timing: { readonly deadlineAt: number; readonly answerMarginMs?: number }): number =>
+  timing.deadlineAt - (timing.answerMarginMs ?? POLL_ANSWER_MARGIN_MS);
+
 /**
  * The handles a handler writes through, one per approved part. Each sends
  * its part once (a second `send` is a defect and throws: the one resend of a
@@ -512,7 +522,7 @@ export const approvedWrite = (
         // allows, and otherwise reported as an outcome to check before the user is asked again.
         return part.perform(graphql, partKey(clientRequestId, index, parts.length), {
           signal: options.signal ?? signal,
-          answerBy: timing.deadlineAt - (timing.answerMarginMs ?? POLL_ANSWER_MARGIN_MS),
+          answerBy: answerDue(timing),
         });
       },
     };
@@ -606,6 +616,7 @@ const executeTool = async (
     const context: ToolContext = {
       graphql: options.graphql,
       signal: call.signal,
+      answerBy: answerDue(timing),
       logger,
       granted,
       viewerId: await options.viewerId?.(),

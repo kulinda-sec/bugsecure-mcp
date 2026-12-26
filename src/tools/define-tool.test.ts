@@ -28,6 +28,7 @@ import {
   type WritePayload,
 } from './define-tool.js';
 import { ALL_TOOLS } from './index.js';
+import { POLL_ANSWER_MARGIN_MS } from './approval.js';
 import { ExpiringLru } from '../lru.js';
 import { mapGraphQLErrors } from '../graphql/errors.js';
 
@@ -289,6 +290,21 @@ describe('invokeTool', () => {
       },
     } as unknown as Def;
     expect((await run(tool)).isError).toBeFalsy();
+  });
+
+  it('tells the handler when the call’s answers are due: its deadline less the margin kept to send it', async () => {
+    const seen: number[] = [];
+    const tool = {
+      ...base,
+      handler: (_input: unknown, context: { answerBy: number }) => {
+        seen.push(context.answerBy);
+        return Promise.resolve({ data: { n: 1 } });
+      },
+    } as unknown as Def;
+    const deadlineAt = (): number => 1_000_000;
+    await run(tool, { ...options, deadlineAt });
+    await run(tool, { ...options, deadlineAt, answerMarginMs: 300 });
+    expect(seen).toEqual([1_000_000 - POLL_ANSWER_MARGIN_MS, 999_700]);
   });
 
   it('fails closed when a tool breaks its own output schema', async () => {
