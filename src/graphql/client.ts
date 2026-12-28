@@ -97,9 +97,16 @@ const operationName = (query: string): string | undefined => {
 const timeoutFor = (timeoutMs: number, answerBy: number | undefined): number =>
   answerBy === undefined ? timeoutMs : Math.max(1, Math.min(timeoutMs, answerBy - Date.now()));
 
-/** The answer was due before the request could be sent (its access token came too late): a timeout. */
-const dueBeforeSent = (): BugSecureError =>
-  new BugSecureError(
+/**
+ * A request the client did not send: its answer was due first (its access token came too late, or
+ * the fresh one after the API refused the first). A timeout, as the client's own, for a caller that
+ * reads only the code; a write's caller can tell from it that the API ran nothing for this request
+ * (tools/shared/write-retry.ts): a refused token is refused before anything runs.
+ */
+export class RequestNotSentError extends BugSecureError {}
+
+const dueBeforeSent = (): RequestNotSentError =>
+  new RequestNotSentError(
     'UPSTREAM_UNAVAILABLE',
     'The BugSecure API timed out: the answer was due before the request could be sent.',
   );

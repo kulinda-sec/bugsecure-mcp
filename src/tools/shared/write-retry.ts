@@ -32,9 +32,17 @@
  * A write sent with `answerBy` (when the MCP call's answer is due) is resent
  * only while at least `MIN_RESEND_MS` are left before then: a resend the client
  * would never hear is not started, and the outcome is reported unknown at once.
+ * A write the API client did not send at all (its access token came after the
+ * answer was due) wrote nothing, and is reported as such, not as lost; a resend
+ * it did not send leaves the first request's outcome unknown, as no resend does.
  */
 import { BugSecureError } from '../../errors.js';
-import type { GraphQLClient, RequestOptions, TypedDocument } from '../../graphql/client.js';
+import {
+  type GraphQLClient,
+  type RequestOptions,
+  RequestNotSentError,
+  type TypedDocument,
+} from '../../graphql/client.js';
 import type { Logger } from '../../logger.js';
 import { CHECK_BEFORE_REAPPROVING } from './request-id.js';
 
@@ -91,6 +99,14 @@ const wait = (ms: number, signal: AbortSignal | undefined): Promise<void> => {
   });
 };
 
+/** The failure a write ends in when the API client did not send it: the API ran nothing for it. */
+const notSent = (cause: unknown): BugSecureError =>
+  new BugSecureError(
+    'CALL_DEADLINE',
+    'Nothing was written: this call ran out of time before the change could be sent to BugSecure.',
+    { cause },
+  );
+
 /** The failure a write ends in when its request did not confirm it, and the resend did not either or could not be made. */
 const outcomeUnknown = (cause: unknown, resent: boolean): BugSecureError => {
   // BugSecureError messages are safe to show (upstream text is already fenced).
@@ -125,10 +141,13 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
         return graphql.request(document, variables, requestOptions);
       }
       const { signal } = requestOptions;
+      let first: unknown;
       try {
         return await graphql.request(document, variables, requestOptions);
       } catch (error) {
+        if (error instanceof RequestNotSentError && !signal?.aborted) throw notSent(error);
         if (!isLost(error) || signal?.aborted) throw error;
+        first = error;
         if (timeLeft(requestOptions.answerBy) < MIN_RESEND_MS) {
           options.logger.info('write answer lost; no time left in this call for the resend');
           throw outcomeUnknown(error, false);
@@ -138,11 +157,16 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
       // The one resend. IN_PROGRESS means the API holds the key for a request still
       // running and ran nothing for this one, so asking again after a pause stays
       // within that single resend.
+      // The last answer that came back: the first request's, then each "still running".
+      let answered = first;
       for (let attempt = 0; ; attempt += 1) {
         try {
           return await graphql.request(document, variables, requestOptions);
         } catch (error) {
           if (signal?.aborted) throw error;
+          // Not sent in time: the outcome is the one of what was sent before (a resend only if
+          // one was answered "still running").
+          if (error instanceof RequestNotSentError) throw outcomeUnknown(answered, attempt > 0);
           const code = error instanceof BugSecureError ? error.code : undefined;
           const inProgress = code === 'REQUEST_IN_PROGRESS';
           const delay = delays[attempt];
@@ -151,6 +175,7 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
             delay !== undefined &&
             timeLeft(requestOptions.answerBy) - delay >= MIN_RESEND_MS
           ) {
+            answered = error;
             await wait(delay, signal);
             continue;
           }

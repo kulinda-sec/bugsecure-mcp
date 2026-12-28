@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { fakeGraphQL, idempotentWrite } from '../../../test/helpers/fake-graphql.js';
 import { BugSecureError, describeError, type ErrorCode } from '../../errors.js';
+import { type AccessTokenProvider, createGraphQLClient } from '../../graphql/client.js';
 import { mapGraphQLErrors } from '../../graphql/errors.js';
 import { AddReportCommentDocument, GetReportRefDocument } from '../../graphql/generated.js';
 import { silentLogger } from '../../logger.js';
@@ -325,6 +326,103 @@ describe('resendingLostWrites', () => {
       asking.request(AddReportCommentDocument, variables, { answerBy: Date.now() + 5_000 }),
     ).rejects.toMatchObject({ code: 'UPSTREAM_UNAVAILABLE', hint: OUTCOME_UNKNOWN_HINT });
     expect(stalled.calls).toHaveLength(2);
+  });
+
+  // The API client sends nothing once the answer is due, and an access token can come later than
+  // that (a slow refresh, before the write or after the API refused the first token).
+  const lateTokens = (late: (call: number) => boolean): AccessTokenProvider => {
+    let calls = 0;
+    return {
+      getAccessToken: () =>
+        late(++calls)
+          ? new Promise((resolve) =>
+              setTimeout(() => {
+                resolve('late');
+              }, 1_500),
+            )
+          : Promise.resolve('t1'),
+      invalidate: () => undefined,
+    };
+  };
+  const apiClient = (tokens: AccessTokenProvider, fetch: typeof globalThis.fetch) =>
+    resendingLostWrites(
+      createGraphQLClient({ url: 'https://api.test/graphql', tokens, timeoutMs: 1_000, fetch }),
+      {
+        logger: silentLogger,
+      },
+    );
+
+  it.each([
+    ['its first access token', (call: number) => call === 1, 0],
+    ['a fresh access token after the API refused the first one', (call: number) => call === 2, 1],
+  ])('says nothing was written when %s came too late to send the write', async (_when, late, sent) => {
+    const fetch = vi.fn(() => Promise.resolve(new Response('', { status: 401 })));
+    const error: unknown = await apiClient(lateTokens(late), fetch)
+      .request(AddReportCommentDocument, variables, { answerBy: Date.now() + 50 })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(BugSecureError);
+    expect((error as BugSecureError).code).toBe('CALL_DEADLINE');
+    const text = describeError(error as BugSecureError, 'local');
+    expect(text).toContain('Nothing was written');
+    expect(text).not.toContain('may still have been made');
+    expect(text).not.toContain(OUTCOME_UNKNOWN_HINT);
+    // A refused token runs nothing: the API's auth guard refuses it before the resolver.
+    expect(fetch).toHaveBeenCalledTimes(sent);
+  });
+
+  it('keeps a lost write’s outcome unknown when its resend could not be sent in time, without claiming a resend', async () => {
+    const fetch = vi.fn(() => Promise.resolve(new Response('<html>bad gateway</html>', { status: 502 })));
+    const error: unknown = await apiClient(
+      lateTokens((call) => call === 2),
+      fetch,
+    )
+      .request(AddReportCommentDocument, variables, { answerBy: Date.now() + MIN_RESEND_MS + 200 })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(BugSecureError);
+    expect((error as BugSecureError).code).toBe('UPSTREAM_UNAVAILABLE');
+    expect((error as BugSecureError).hint).toBe(OUTCOME_UNKNOWN_HINT);
+    expect((error as BugSecureError).message).toContain(
+      'The request failed: The BugSecure API returned an unreadable response (HTTP 502).',
+    );
+    expect((error as BugSecureError).message).toContain(
+      'no time left to resend it with the same idempotency key',
+    );
+    expect((error as BugSecureError).message).not.toContain('due before');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts a resend answered “still running” when asking again could not be sent in time', async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('<html>bad gateway</html>', { status: 502 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            errors: [{ message: 'In progress', extensions: { code: 'IDEMPOTENCY_KEY_IN_PROGRESS' } }],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+      );
+    const graphql = createGraphQLClient({
+      url: 'https://api.test/graphql',
+      tokens: lateTokens((call) => call === 3),
+      timeoutMs: 1_000,
+      fetch,
+    });
+    const error: unknown = await resendingLostWrites(graphql, {
+      logger: silentLogger,
+      inProgressDelaysMs: [0],
+    })
+      .request(AddReportCommentDocument, variables, { answerBy: Date.now() + MIN_RESEND_MS + 300 })
+      .catch((e: unknown) => e);
+    expect((error as BugSecureError).code).toBe('UPSTREAM_UNAVAILABLE');
+    expect((error as BugSecureError).hint).toBe(OUTCOME_UNKNOWN_HINT);
+    expect((error as BugSecureError).message).toContain('The resend failed: ');
+    expect((error as BugSecureError).message).toContain(
+      'one resend with the same idempotency key got no confirmation',
+    );
+    expect((error as BugSecureError).message).not.toContain('due before');
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it('does not resend once the call was cancelled, nor keep waiting', async () => {
