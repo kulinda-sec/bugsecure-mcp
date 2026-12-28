@@ -5,6 +5,7 @@ import { fakeAuthorizationServer } from '../../test/helpers/fake-authorization-s
 import { fakeAgentApprovals, type FakeAgentApprovals, lookups } from '../../test/helpers/fake-graphql.js';
 import { type ElicitationPrompt, elicitingClient, type OpenAnswer } from '../../test/helpers/tool-harness.js';
 import { TEST_ISSUER, TEST_RESOURCE, testSigner, type TestSigner } from '../../test/helpers/jwt.js';
+import { SAMPLE_ARGS } from '../../test/helpers/sample-args.js';
 import {
   type AccessTokenVerifier,
   createAccessTokenVerifier,
@@ -48,8 +49,8 @@ interface Setup {
   approvals: FakeAgentApprovals;
 }
 
-/** Answers the API with `api(authorization)` instead of success, when it returns a Response. */
-type ApiOverride = (authorization: string | null) => Response | undefined;
+/** Answers the API with `api(authorization, body)` instead of success, when it returns a Response. */
+type ApiOverride = (authorization: string | null, body: string) => Response | undefined;
 
 const setup = (env: Record<string, string> = {}, api?: ApiOverride): Setup => {
   const config = hostedConfig(env);
@@ -63,7 +64,7 @@ const setup = (env: Record<string, string> = {}, api?: ApiOverride): Setup => {
     const authorization = new Headers(init?.headers).get('authorization');
     apiCalls.push({ authorization, body: typeof init?.body === 'string' ? init.body : '' });
     await Promise.resolve();
-    const override = api?.(authorization);
+    const override = api?.(authorization, typeof init?.body === 'string' ? init.body : '');
     if (override) return override;
     const body = typeof init?.body === 'string' ? init.body : '';
     const { query, variables } = JSON.parse(body) as { query: string; variables?: Record<string, unknown> };
@@ -616,6 +617,44 @@ describe('MCP over the hosted endpoint', () => {
       } finally {
         await fresh.close();
       }
+    });
+
+    // A grade was written, then the AS refused the re-exchange its read-back needed: the answer that
+    // says the grade WAS recorded is the only word the client gets of it, so it is not swapped.
+    it('keeps the answer of a call that wrote, and answers 401 to the next request', async () => {
+      const operationOf = (body: string): string =>
+        /\b(?:query|mutation)\s+(\w+)/.exec((JSON.parse(body) as { query: string }).query)?.[1] ?? '';
+      current = setup({}, (_auth, body) => {
+        const operation = operationOf(body);
+        if (operation === 'GradeReport') return Response.json({ data: { adjudicateReport: null } });
+        if (operation === 'GetGradeReviewState') return unauthenticated();
+        return undefined;
+      });
+      current.as.tokenResponses = [exchanged('api-1'), { status: 400, body: { error: 'invalid_grant' } }];
+      const inbound = await signer.sign({ scope: 'grade:write profile:read triage:read' });
+      const client = await connect(current, inbound);
+      try {
+        const result = await client.callTool({
+          name: 'grade_report',
+          arguments: {
+            ...SAMPLE_ARGS.grade_report,
+            vrtNodeId: 'server_side_injection.remote_code_execution_rce',
+            severity: 'CRITICAL',
+            cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H',
+            cvssScore: 9.8,
+          },
+        });
+        expect(result.isError).toBe(true);
+        const text = JSON.stringify(result.content);
+        expect(text).toContain('The grade WAS recorded');
+        expect(text).toContain('do not retry');
+        expect(current.apiCalls.filter((c) => operationOf(c.body) === 'GradeReport')).toHaveLength(1);
+      } finally {
+        await client.close();
+      }
+      const again = await post(current.app, rpc('tools/list'), { authorization: `Bearer ${inbound}` });
+      expect(again.status).toBe(401);
+      expect(again.headers.get('www-authenticate')).toContain('error="invalid_token"');
     });
 
     it('on a streamed (2025 legacy) answer: a tool error now, 401 on the next request', async () => {

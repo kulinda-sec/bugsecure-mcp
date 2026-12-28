@@ -402,6 +402,11 @@ export interface RegisterToolsOptions {
   readonly answerMarginMs?: number | undefined;
   /** The least a write attempt is given; under it the part is not started (tests shorten it). */
   readonly minWriteAttemptMs?: number | undefined;
+  /**
+   * Called each time an approved write is answered: the call now carries what a write did, which
+   * the transport must deliver (hosted: never swapped for a 401 that would have it retried).
+   */
+  readonly onWritten?: (() => void) | undefined;
 }
 
 /** One tools/call round, as the framework needs it. */
@@ -493,6 +498,7 @@ export const approvedWrite = (
     readonly answerMarginMs?: number;
     readonly minWriteAttemptMs?: number;
   },
+  onWritten?: () => void,
 ): ApprovedWrite<Parts> => {
   const handles: ApprovedPart<unknown>[] = parts.map((part, index) => {
     let sent = false;
@@ -525,10 +531,16 @@ export const approvedWrite = (
         // The attempt is bounded by when the answer is due, as a timeout of the API client's own, not
         // as a cancellation: an answer lost that way is resent once under the same key while time
         // allows, and otherwise reported as an outcome to check before the user is asked again.
-        return part.perform(graphql, partKey(clientRequestId, index, parts.length), {
+        const answered = part.perform(graphql, partKey(clientRequestId, index, parts.length), {
           signal: options.signal ?? signal,
           answerBy: answerDue(timing),
         });
+        return onWritten === undefined
+          ? answered
+          : answered.then((result) => {
+              onWritten();
+              return result;
+            });
       },
     };
   });
@@ -664,6 +676,7 @@ const executeTool = async (
         resendingLostWrites(context.graphql, { logger }),
         call.signal,
         timing,
+        options.onWritten,
       );
     }
 

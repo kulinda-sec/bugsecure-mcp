@@ -184,6 +184,9 @@ export const createHttpApp = (options: HttpAppOptions): HttpApp => {
   // When each request arrived, by the same identity: the call's deadline runs from there, so the
   // time authentication and a cold token exchange took is not spent twice.
   const arrivedAt = new WeakMap<AuthInfo, number>();
+  // The requests whose call wrote something, by the same identity: their answer says what was
+  // written, and is delivered whatever happened to the token after the write.
+  const wrote = new WeakSet<AuthInfo>();
   const requestDeadlineMs = Math.min(CLIENT_REQUEST_DEADLINE_MS, config.requestTimeoutMs * 3);
 
   const handler: McpHttpHandler = createMcpHandler(
@@ -227,6 +230,9 @@ export const createHttpApp = (options: HttpAppOptions): HttpApp => {
         }),
         deadlineAt: () =>
           (authInfo ? (arrivedAt.get(authInfo) ?? Date.now()) : Date.now()) + requestDeadlineMs,
+        onWritten: () => {
+          if (authInfo) wrote.add(authInfo);
+        },
         writeTimeoutMs: config.requestTimeoutMs,
         rateLimit: (toolName) => {
           const user = JSON.stringify([subject.subject]);
@@ -442,7 +448,10 @@ export const createHttpApp = (options: HttpAppOptions): HttpApp => {
     // 401 that makes the client refresh its token and retry, instead of
     // showing the user an error it would recover from by itself. An SSE answer
     // is already on its way; the client's next request gets the 401 above.
-    if (options.exchanger.isRefused(subject) && isJsonResponse(response)) {
+    // Not when the call wrote something first (a grade, then its read-back
+    // refused): its answer says so and must not be retried, so it is
+    // delivered, and the 401 still meets the next request.
+    if (options.exchanger.isRefused(subject) && isJsonResponse(response) && !wrote.has(authInfo)) {
       await response.body?.cancel();
       logger.info('rejected access token', { why: TOKEN_REFUSED });
       return unauthorized(request, 'invalid_token', TOKEN_REFUSED);
