@@ -99,11 +99,15 @@ const wait = (ms: number, signal: AbortSignal | undefined): Promise<void> => {
   });
 };
 
-/** The failure a write ends in when the API client did not send it: the API ran nothing for it. */
+/**
+ * The failure a write ends in when the API client did not send it: the API ran nothing for it. Said
+ * of this change only, so it stays true for one part of several, after others were written.
+ */
 const notSent = (cause: unknown): BugSecureError =>
   new BugSecureError(
     'CALL_DEADLINE',
-    'Nothing was written: this call ran out of time before the change could be sent to BugSecure.',
+    'This change was not written: this call ran out of time before it could be sent to BugSecure with a ' +
+      'valid access token.',
     { cause },
   );
 

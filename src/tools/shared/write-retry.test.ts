@@ -364,7 +364,7 @@ describe('resendingLostWrites', () => {
     expect(error).toBeInstanceOf(BugSecureError);
     expect((error as BugSecureError).code).toBe('CALL_DEADLINE');
     const text = describeError(error as BugSecureError, 'local');
-    expect(text).toContain('Nothing was written');
+    expect(text).toContain('This change was not written');
     expect(text).not.toContain('may still have been made');
     expect(text).not.toContain(OUTCOME_UNKNOWN_HINT);
     // A refused token runs nothing: the API's auth guard refuses it before the resolver.
