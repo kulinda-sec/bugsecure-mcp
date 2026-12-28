@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { BugSecureError, describeError } from '../errors.js';
 import { createLogger } from '../logger.js';
-import { type AccessTokenProvider, createGraphQLClient } from './client.js';
+import { type AccessTokenProvider, createGraphQLClient, RequestNotSentError } from './client.js';
 import { GraphQLErrorSchema, mapGraphQLErrors } from './errors.js';
 import { SearchProgramsDocument } from './generated.js';
 
@@ -528,6 +528,18 @@ describe('GraphQL client', () => {
     expect((error as BugSecureError).code).toBe('UPSTREAM_UNAVAILABLE');
     expect((error as BugSecureError).message).toContain('timed out');
     await sleep(350); // the token arrives: nothing is sent with it
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  // As a read made right after a write answered at the deadline: the token is at hand, the time is not.
+  it('sends nothing once the answer is due, even with an access token at hand', async () => {
+    const fetch = vi.fn(() => Promise.resolve(jsonResponse({ data: { programs: [] } })));
+    const error: unknown = await client(fetch)
+      .request(SearchProgramsDocument, vars, { answerBy: Date.now() - 1 })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RequestNotSentError);
+    expect((error as BugSecureError).code).toBe('UPSTREAM_UNAVAILABLE');
+    expect((error as BugSecureError).message).toContain('timed out');
     expect(fetch).not.toHaveBeenCalled();
   });
 
