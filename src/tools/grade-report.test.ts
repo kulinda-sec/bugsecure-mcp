@@ -8,13 +8,16 @@ import {
   FAKE_WEB_URL,
   fakeAgentApprovals,
   fakeGraphQL,
+  LOOKUP_OPERATIONS,
   lookups,
   type OperationHandler,
+  operationNameOf,
   withoutLookups,
 } from '../../test/helpers/fake-graphql.js';
 import { SAMPLE_ARGS } from '../../test/helpers/sample-args.js';
 import { connectTools, type Harness, textOf } from '../../test/helpers/tool-harness.js';
 import { BugSecureError } from '../errors.js';
+import { type AccessTokenProvider, createGraphQLClient } from '../graphql/client.js';
 import { mapGraphQLErrors } from '../graphql/errors.js';
 import { GetGradeReviewStateDocument, GradeReportDocument } from '../graphql/generated.js';
 
@@ -199,6 +202,63 @@ describe('grade_report', () => {
       'GradeReport',
       'GetGradeReviewState',
     ]);
+  });
+
+  it('says the grade WAS recorded before the deadline when the read-back waits on a slow token refresh', async () => {
+    // The API client itself, over a fake transport: the write is answered, the read is refused with a
+    // 401 (the token was revoked in between), and the fresh token takes longer than the call has left.
+    const backend = api(() => ({ adjudicateReport: null }), {
+      GetGradeReviewState: () => ({ reportAdjudication: { awaitingCriticalReview: true } }),
+    });
+    const sent: string[] = [];
+    const fetch = async (_url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const { query, variables } = JSON.parse(init?.body as string) as {
+        query: string;
+        variables: Record<string, unknown>;
+      };
+      const operation = operationNameOf({ toString: () => query });
+      sent.push(operation);
+      if (operation === 'GetGradeReviewState' && sent.filter((o) => o === operation).length === 1)
+        return new Response('', { status: 401 });
+      const data = await backend.graphql.request({ toString: () => query }, variables);
+      return new Response(JSON.stringify({ data }), { headers: { 'content-type': 'application/json' } });
+    };
+    let refreshing = false;
+    const tokens: AccessTokenProvider = {
+      getAccessToken: () =>
+        refreshing
+          ? new Promise((resolve) =>
+              setTimeout(() => {
+                resolve('t2');
+              }, 2_500),
+            )
+          : Promise.resolve('t1'),
+      invalidate: () => {
+        refreshing = true;
+      },
+    };
+    let deadline = 0;
+    harness = await connectTools({
+      graphql: createGraphQLClient({ url: 'https://api.test/graphql', tokens, timeoutMs: 20_000, fetch }),
+      grantedScopes: [...GRADER],
+      viewerId: 'triager-1',
+      gate: { pollBudgetMs: 400 },
+      timing: {
+        deadlineAt: () => (deadline = Date.now() + 1_500),
+        writeTimeoutMs: 500,
+        answerMarginMs: 500,
+        minWriteAttemptMs: 200,
+      },
+    });
+
+    const result = await harness.call('grade_report', CRITICAL);
+
+    expect(Date.now()).toBeLessThan(deadline);
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain('The grade WAS recorded and issued no certificate');
+    expect(textOf(result)).toContain('do not retry');
+    // One write, and no read sent once the fresh token came too late.
+    expect(sent.filter((o) => !LOOKUP_OPERATIONS.has(o))).toEqual(['GradeReport', 'GetGradeReviewState']);
   });
 
   it('reports a grade the grid does not pay, without reading it back', async () => {

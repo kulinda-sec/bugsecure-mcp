@@ -53,9 +53,11 @@ export interface AccessTokenProvider {
 export interface RequestOptions {
   readonly signal?: AbortSignal | undefined;
   /**
-   * When the answer must have arrived (absolute, ms): the request's timeout is
-   * the client's, shortened to what is left before then. Running out is a
-   * timeout (`UPSTREAM_UNAVAILABLE`), as the client's own timeout is, never a
+   * When the answer must have arrived (absolute, ms): each wait for an access
+   * token (before the request, and again after a rejected one) ends then, no
+   * request is sent after it, and the request's timeout is the client's,
+   * shortened to what is left. Running out is a timeout
+   * (`UPSTREAM_UNAVAILABLE`), as the client's own timeout is, never a
    * cancellation: a write that times out this way is still resent once under
    * its key when time allows (tools/shared/write-retry.ts).
    */
@@ -95,10 +97,49 @@ const operationName = (query: string): string | undefined => {
 const timeoutFor = (timeoutMs: number, answerBy: number | undefined): number =>
   answerBy === undefined ? timeoutMs : Math.max(1, Math.min(timeoutMs, answerBy - Date.now()));
 
+/** The answer was due before the request could be sent (its access token came too late): a timeout. */
+const dueBeforeSent = (): BugSecureError =>
+  new BugSecureError(
+    'UPSTREAM_UNAVAILABLE',
+    'The BugSecure API timed out: the answer was due before the request could be sent.',
+  );
+
 export const createGraphQLClient = (options: GraphQLClientOptions): GraphQLClient => {
   const fetchFn = options.fetch ?? globalThis.fetch;
   const logger = options.logger ?? silentLogger;
   const maxBytes = options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
+
+  /**
+   * An access token, waited for until `answerBy` at most. A refresh can be
+   * shared (one per process in local mode, one per inbound token when hosted)
+   * and must finish to keep the rotated refresh token, so it is never cancelled
+   * here, only no longer waited for; how it ends after that is not this
+   * request's concern. Running out is a timeout, never a cancellation; the
+   * caller's own cancellation is the provider's to honour, as without `answerBy`.
+   */
+  const accessToken = async (requestOptions: RequestOptions): Promise<string> => {
+    const { signal, answerBy } = requestOptions;
+    const token = options.tokens.getAccessToken(signal);
+    if (answerBy === undefined) return token;
+    token.catch(() => undefined); // a rejection after this request stopped waiting is not reported
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const due = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () => {
+          reject(dueBeforeSent());
+        },
+        Math.max(0, answerBy - Date.now()),
+      );
+    });
+    try {
+      const ready = await Promise.race([token, due]);
+      // Ready, but only once the answer was due: the request is not sent.
+      if (Date.now() >= answerBy) throw dueBeforeSent();
+      return ready;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 
   const send = async (
     query: string,
@@ -196,18 +237,17 @@ export const createGraphQLClient = (options: GraphQLClientOptions): GraphQLClien
     ): Promise<TResult> {
       const query = document.toString();
       const op = operationName(query) ?? 'anonymous';
-      const { signal } = requestOptions;
 
       // A rejected token is invalidated and the request retried ONCE with a
       // fresh one (stdio: refreshed; hosted: re-exchanged). The API refuses a
       // token in its auth guard, before the resolver runs, so retrying one of
       // the single-operation documents the tools send does not repeat a write.
-      let token = await options.tokens.getAccessToken(signal);
+      let token = await accessToken(requestOptions);
       let data = await attempt(query, variables, token, op, requestOptions);
       if (data === REJECTED) {
         options.tokens.invalidate(token);
         logger.info('access token rejected; retrying once with a fresh one', { op });
-        token = await options.tokens.getAccessToken(signal);
+        token = await accessToken(requestOptions);
         data = await attempt(query, variables, token, op, requestOptions);
       }
       if (data === REJECTED) {

@@ -501,6 +501,79 @@ describe('GraphQL client', () => {
     await expect(cancelled).rejects.toThrow('cancelled');
   });
 
+  // A refresh can outlast the call (a slow token endpoint, a busy credentials lock): the request stops
+  // waiting for it when its answer is due, and sends nothing after that.
+  const lateToken = (ms: number, outcome: 'resolve' | 'reject' = 'resolve'): Promise<string> =>
+    new Promise((resolve, reject) =>
+      setTimeout(() => {
+        if (outcome === 'resolve') resolve('late');
+        else reject(new BugSecureError('UPSTREAM_UNAVAILABLE', 'Could not refresh the BugSecure session.'));
+      }, ms),
+    );
+  const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+  it('waits for an access token only until `answerBy`, as a timeout, and sends nothing after it', async () => {
+    const fetch = vi.fn(() => Promise.resolve(jsonResponse({ data: { programs: [] } })));
+    const provider: AccessTokenProvider & { invalidated: string[] } = {
+      invalidated: [],
+      getAccessToken: () => lateToken(300),
+      invalidate: () => undefined,
+    };
+    const started = Date.now();
+    const error: unknown = await client(fetch, provider)
+      .request(SearchProgramsDocument, vars, { answerBy: Date.now() + 50 })
+      .catch((e: unknown) => e);
+    expect(Date.now() - started).toBeLessThan(250);
+    expect(error).toBeInstanceOf(BugSecureError);
+    expect((error as BugSecureError).code).toBe('UPSTREAM_UNAVAILABLE');
+    expect((error as BugSecureError).message).toContain('timed out');
+    await sleep(350); // the token arrives: nothing is sent with it
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('bounds the fresh token after a 401 the same way, leaving the shared refresh to end on its own', async () => {
+    let calls = 0;
+    const provider: AccessTokenProvider & { invalidated: string[] } = {
+      invalidated: [],
+      // The refresh fails after this request stopped waiting: not this request's failure to report.
+      getAccessToken: () => (++calls === 1 ? Promise.resolve('t1') : lateToken(150, 'reject')),
+      invalidate: () => undefined,
+    };
+    const fetch = vi.fn(() => Promise.resolve(new Response('', { status: 401 })));
+    const started = Date.now();
+    const error: unknown = await client(fetch, provider)
+      .request(SearchProgramsDocument, vars, { answerBy: Date.now() + 50 })
+      .catch((e: unknown) => e);
+    expect(Date.now() - started).toBeLessThan(140);
+    expect((error as BugSecureError).code).toBe('UPSTREAM_UNAVAILABLE');
+    await sleep(200); // the refresh has failed by now, unreported, and nothing more was sent
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(calls).toBe(2);
+  });
+
+  it('passes the caller’s cancellation through while waiting for a token, not as a timeout', async () => {
+    const provider: AccessTokenProvider & { invalidated: string[] } = {
+      invalidated: [],
+      // As the hosted exchanger does: the wait ends when the caller cancels.
+      getAccessToken: (signal) =>
+        new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            reject(signal.reason as Error);
+          });
+        }),
+      invalidate: () => undefined,
+    };
+    const controller = new AbortController();
+    const fetch = vi.fn(() => Promise.resolve(jsonResponse({ data: { programs: [] } })));
+    const cancelled = client(fetch, provider).request(SearchProgramsDocument, vars, {
+      signal: controller.signal,
+      answerBy: Date.now() + 60_000,
+    });
+    controller.abort(new Error('cancelled'));
+    await expect(cancelled).rejects.toThrow('cancelled');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('maps timeouts, network errors, oversized and garbage responses', async () => {
     const timeout = vi.fn(() => Promise.reject(new DOMException('t', 'TimeoutError')));
     expect(await codeOf(client(timeout).request(SearchProgramsDocument, vars))).toBe('UPSTREAM_UNAVAILABLE');
