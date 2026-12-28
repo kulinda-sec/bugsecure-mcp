@@ -20,11 +20,15 @@ mutation GradeReport($input: AdjudicateReportInput!, $clientRequestId: String!) 
   }
 }
 
-# The grade just recorded (triage:read), read when a Critical issued no
-# certificate: the API says whether it waits on BugSecure's review (a bug bounty
-# programme) or is final at once (a vulnerability disclosure programme).
+# The grade in force (triage:read), read when a Critical issued no certificate:
+# the API says whether it waits on BugSecure's review (a bug bounty programme),
+# was already reviewed (the review may have issued a certificate), or is final at
+# once (a vulnerability disclosure programme, where BugSecure reviews nothing).
 query GetGradeReviewState($reportId: ID!) {
   reportAdjudication(reportId: $reportId) {
     awaitingCriticalReview
+    criticalReview {
+      outcome
+    }
   }
 }

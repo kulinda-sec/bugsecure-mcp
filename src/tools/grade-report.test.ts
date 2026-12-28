@@ -116,7 +116,9 @@ describe('grade_report', () => {
 
   it('reports an organization’s CRITICAL grade as provisional when the API says it awaits review', async () => {
     const { graphql } = api(() => ({ adjudicateReport: null }), {
-      GetGradeReviewState: () => ({ reportAdjudication: { awaitingCriticalReview: true } }),
+      GetGradeReviewState: () => ({
+        reportAdjudication: { awaitingCriticalReview: true, criticalReview: null },
+      }),
     });
     harness = await connectTools({ graphql, grantedScopes: [...GRADER], viewerId: 'triager-1' });
 
@@ -135,7 +137,9 @@ describe('grade_report', () => {
   // certificate for the Critical, and the grade recorded awaits nothing.
   it('reports a CRITICAL grade that awaits no review as final, with nothing owed', async () => {
     const { graphql } = api(() => ({ adjudicateReport: null }), {
-      GetGradeReviewState: () => ({ reportAdjudication: { awaitingCriticalReview: false } }),
+      GetGradeReviewState: () => ({
+        reportAdjudication: { awaitingCriticalReview: false, criticalReview: null },
+      }),
     });
     harness = await connectTools({ graphql, grantedScopes: [...GRADER], viewerId: 'triager-1' });
 
@@ -143,6 +147,37 @@ describe('grade_report', () => {
 
     expect(result.isError).toBeFalsy();
     expect(result.structuredContent).toEqual({ outcome: 'NO_REWARD_PAYABLE', certificate: null });
+  });
+
+  // A review can end between the write and the read-back: on a bug bounty programme the grade in
+  // force is then the reviewed one, and the certificate, if the grid pays, came from the review.
+  it.each([
+    ['confirmed', { awaitingCriticalReview: false, criticalReview: { outcome: 'CONFIRMED' } }],
+    ['changed', { awaitingCriticalReview: false, criticalReview: { outcome: 'CHANGED' } }],
+    [
+      'let stand when the review lapsed',
+      { awaitingCriticalReview: false, criticalReview: { outcome: 'LAPSED' } },
+    ],
+  ])('does not say nothing is owed for a Critical BugSecure already %s', async (_how, grade) => {
+    const { graphql } = api(() => ({ adjudicateReport: null }), {
+      GetGradeReviewState: () => ({ reportAdjudication: grade }),
+    });
+    harness = await connectTools({ graphql, grantedScopes: [...GRADER], viewerId: 'triager-1' });
+
+    const result = await harness.call('grade_report', CRITICAL);
+
+    expect(result.isError).toBe(true);
+    const text = textOf(result);
+    expect(text).toContain('The grade WAS recorded and issued no certificate itself');
+    expect(text).toContain('BugSecure has already reviewed it');
+    expect(text).toContain('get_org_report');
+    expect(text).toContain('list_org_certificates (reportId)');
+    expect(text).toContain('do not retry');
+    expect(text).not.toContain('NO_REWARD_PAYABLE');
+    expect(withoutLookups(graphql.calls).map((c) => c.operation)).toEqual([
+      'GradeReport',
+      'GetGradeReviewState',
+    ]);
   });
 
   it('says the grade WAS recorded when whether it awaits review cannot be read back', async () => {
@@ -176,7 +211,7 @@ describe('grade_report', () => {
       GetGradeReviewState: () =>
         new Promise((resolve) =>
           setTimeout(() => {
-            resolve({ reportAdjudication: { awaitingCriticalReview: true } });
+            resolve({ reportAdjudication: { awaitingCriticalReview: true, criticalReview: null } });
           }, 2_000),
         ),
     });
@@ -208,7 +243,9 @@ describe('grade_report', () => {
     // The API client itself, over a fake transport: the write is answered, the read is refused with a
     // 401 (the token was revoked in between), and the fresh token takes longer than the call has left.
     const backend = api(() => ({ adjudicateReport: null }), {
-      GetGradeReviewState: () => ({ reportAdjudication: { awaitingCriticalReview: true } }),
+      GetGradeReviewState: () => ({
+        reportAdjudication: { awaitingCriticalReview: true, criticalReview: null },
+      }),
     });
     const sent: string[] = [];
     const fetch = async (_url: string | URL | Request, init?: RequestInit): Promise<Response> => {

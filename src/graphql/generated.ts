@@ -459,7 +459,7 @@ export type GetGradeReviewStateQueryVariables = Exact<{
 }>;
 
 
-export type GetGradeReviewStateQuery = { readonly reportAdjudication: { readonly awaitingCriticalReview: boolean } | null };
+export type GetGradeReviewStateQuery = { readonly reportAdjudication: { readonly awaitingCriticalReview: boolean, readonly criticalReview: { readonly outcome: CriticalReviewOutcome } | null } | null };
 
 export type ListBadgesQueryVariables = Exact<{ [key: string]: never; }>;
 
@@ -1523,6 +1523,9 @@ export const GetGradeReviewStateDocument = new TypedDocumentString(`
     query GetGradeReviewState($reportId: ID!) {
   reportAdjudication(reportId: $reportId) {
     awaitingCriticalReview
+    criticalReview {
+      outcome
+    }
   }
 }
     `) as unknown as TypedDocumentString<GetGradeReviewStateQuery, GetGradeReviewStateQueryVariables>;

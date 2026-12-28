@@ -39,9 +39,11 @@ const readRef =
 /**
  * Whether the organisation's CRITICAL grade just recorded waits on BugSecure's review, as the API
  * says: on a bug bounty programme it does, on a vulnerability disclosure programme it is final at
- * once. Read from the grade itself, which every API version serves (not from the programme's kind).
- * The grade is already recorded: an answer that is unreadable, or not in by the time the call's is
- * due, is said as such, never guessed.
+ * once. Read from the grade in force, which every API version serves (not from the programme's
+ * kind). That grade may already have been reviewed between the write and this read (confirmed,
+ * changed, or lapsed): the review, not the write, then issued any certificate owed, so the tool
+ * says so and names where to read it. The grade is already recorded: an answer that is unreadable,
+ * or not in by the time the call's is due, is said as such, never guessed.
  */
 const awaitsCriticalReview = async (
   context: Pick<ToolContext, 'graphql' | 'signal' | 'answerBy' | 'logger'>,
@@ -74,7 +76,21 @@ const awaitsCriticalReview = async (
     context.logger.warn('graded, but no grade is in force on the report', { reportId });
     throw unread();
   }
-  return grade.awaitingCriticalReview;
+  if (grade.awaitingCriticalReview) return true;
+  if (grade.criticalReview !== null) {
+    context.logger.warn('graded, but BugSecure had already reviewed the grade', { reportId });
+    throw new BugSecureError(
+      'CONFLICT',
+      'The grade WAS recorded and issued no certificate itself, but BugSecure has already reviewed it: ' +
+        'any certificate owed was issued by that review, not by this grade.',
+      {
+        hint:
+          'Read the report with get_org_report (adjudication.criticalReview says how it was reviewed) and ' +
+          'its certificates with list_org_certificates (reportId), and tell the user; do not retry.',
+      },
+    );
+  }
+  return false;
 };
 
 export const gradeReport = defineTool({
