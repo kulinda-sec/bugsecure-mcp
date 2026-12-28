@@ -8,6 +8,7 @@ import {
   FAKE_WEB_URL,
   fakeAgentApprovals,
   fakeGraphQL,
+  idempotentWrite,
   LOOKUP_OPERATIONS,
   lookups,
   type OperationHandler,
@@ -192,6 +193,33 @@ describe('grade_report', () => {
     ]);
     // As the tool's other "the grade WAS recorded" answers: CONFLICT means refused, nothing sent.
     expect(lines.find((l) => l.msg === 'tool error')).toMatchObject({ errorCode: 'UPSTREAM_ERROR' });
+  });
+
+  // The API answers a resent write with what the first one wrote (no certificate), and a review can
+  // end while the answer is lost: the read-back, not the replayed answer, says what happened since.
+  it('resends a lost grade under its key once, then says a review that ended meanwhile issued any certificate', async () => {
+    const grade = idempotentWrite(() => ({ adjudicateReport: null }), { drop: 1 });
+    const { graphql, approvals } = api(grade, {
+      GetGradeReviewState: () => ({
+        reportAdjudication: { awaitingCriticalReview: false, criticalReview: { outcome: 'CONFIRMED' } },
+      }),
+    });
+    harness = await connectTools({ graphql, grantedScopes: [...GRADER], viewerId: 'triager-1' });
+
+    const result = await harness.call('grade_report', CRITICAL);
+
+    expect(grade.writes()).toBe(1);
+    const sent = withoutLookups(graphql.calls);
+    expect(sent.map((c) => c.operation)).toEqual(['GradeReport', 'GradeReport', 'GetGradeReviewState']);
+    expect(new Set(sent.slice(0, 2).map((c) => c.variables.clientRequestId))).toEqual(
+      new Set([approvals.created[0]?.clientRequestId]),
+    );
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain(
+      'The grade WAS recorded without a certificate, but BugSecure has already reviewed it and confirmed it',
+    );
+    expect(textOf(result)).toContain('list_org_certificates (reportId)');
+    expect(textOf(result)).not.toContain('NO_REWARD_PAYABLE');
   });
 
   it('says the grade WAS recorded when whether it awaits review cannot be read back', async () => {
