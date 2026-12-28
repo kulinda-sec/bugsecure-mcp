@@ -597,6 +597,35 @@ describe('GraphQL client', () => {
     }
   });
 
+  // The time a request takes to build (the body's serialisation) can use up what was left after the
+  // token: the deadline is checked again just before the request is handed to fetch.
+  it.each([
+    ['its first attempt', 1, 0, false],
+    ['its attempt after a 401', 2, 1, true],
+  ])(
+    'sends nothing when the answer falls due while %s is built',
+    async (_which, lateBuild, sent, refused) => {
+      let now = 1_000_000;
+      vi.spyOn(Date, 'now').mockImplementation(() => now);
+      let builds = 0;
+      const slow = {
+        ...vars,
+        toJSON: () => {
+          builds += 1;
+          if (builds === lateBuild) now += 200; // the build outlasts what was left
+          return vars;
+        },
+      };
+      const fetch = vi.fn(() => Promise.resolve(new Response('', { status: 401 })));
+      const error: unknown = await client(fetch)
+        .request(SearchProgramsDocument, slow, { answerBy: now + 100 })
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(RequestNotSentError);
+      expect((error as RequestNotSentError).tokenRefused).toBe(refused);
+      expect(fetch).toHaveBeenCalledTimes(sent);
+    },
+  );
+
   it('bounds the fresh token after a 401 the same way, leaving the shared refresh to end on its own', async () => {
     let calls = 0;
     const provider: AccessTokenProvider & { invalidated: string[] } = {

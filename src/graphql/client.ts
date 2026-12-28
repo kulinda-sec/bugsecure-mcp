@@ -54,12 +54,14 @@ export interface RequestOptions {
   readonly signal?: AbortSignal | undefined;
   /**
    * When the answer must have arrived (absolute, ms): each wait for an access
-   * token (before the request, and again after a rejected one) ends then, no
-   * request is sent after it, and the request's timeout is the client's,
-   * shortened to what is left. Running out is a timeout
-   * (`UPSTREAM_UNAVAILABLE`), as the client's own timeout is, never a
-   * cancellation: a write that times out this way is still resent once under
-   * its key when time allows (tools/shared/write-retry.ts).
+   * token (before the request, and again after a rejected one) ends then; a
+   * request is not handed to fetch once it has passed (checked last, after the
+   * request is built, with nothing awaited before fetch is called); and the
+   * request's timeout is the client's, shortened to what is left. A request
+   * not sent for this is a `RequestNotSentError`. One sent and not answered in
+   * time is a timeout (`UPSTREAM_UNAVAILABLE`), as the client's own timeout
+   * is, never a cancellation: such a write is resent once under its key when
+   * time allows (tools/shared/write-retry.ts).
    */
   readonly answerBy?: number | undefined;
 }
@@ -188,19 +190,26 @@ export const createGraphQLClient = (options: GraphQLClientOptions): GraphQLClien
     variables: unknown,
     token: string,
     requestOptions: RequestOptions,
+    tokenRefused: boolean,
   ): Promise<Response> => {
+    const { answerBy } = requestOptions;
+    const init: RequestInit = {
+      method: 'POST',
+      headers: baseHeaders({
+        'content-type': 'application/json',
+        accept: 'application/graphql-response+json, application/json;q=0.9',
+        authorization: `Bearer ${token}`,
+      }),
+      body: JSON.stringify({ query, variables, operationName: operationName(query) }),
+      signal: withTimeout(requestOptions.signal, timeoutFor(options.timeoutMs, answerBy)),
+      redirect: 'error', // never replay a bearer token to another location
+    };
+    // Built: the answer may have fallen due meanwhile. Checked last, with nothing awaited between
+    // this check and the request, and outside the mapping of network errors below.
+    if (answerBy !== undefined && Number.isFinite(answerBy) && Date.now() >= answerBy)
+      throw new RequestNotSentError(tokenRefused);
     try {
-      return await fetchFn(options.url, {
-        method: 'POST',
-        headers: baseHeaders({
-          'content-type': 'application/json',
-          accept: 'application/graphql-response+json, application/json;q=0.9',
-          authorization: `Bearer ${token}`,
-        }),
-        body: JSON.stringify({ query, variables, operationName: operationName(query) }),
-        signal: withTimeout(requestOptions.signal, timeoutFor(options.timeoutMs, requestOptions.answerBy)),
-        redirect: 'error', // never replay a bearer token to another location
-      });
+      return await fetchFn(options.url, init);
     } catch (error) {
       return mapNetworkError(error, requestOptions.signal, 'The BugSecure API');
     }
@@ -218,9 +227,10 @@ export const createGraphQLClient = (options: GraphQLClientOptions): GraphQLClien
     token: string,
     op: string,
     requestOptions: RequestOptions,
+    tokenRefused: boolean,
   ): Promise<unknown> => {
     const started = performance.now();
-    const response = await send(query, variables, token, requestOptions);
+    const response = await send(query, variables, token, requestOptions, tokenRefused);
     if (response.status === 401) {
       await response.body?.cancel();
       logger.debug('graphql', { op, status: 401, ms: Math.round(performance.now() - started) });
@@ -285,12 +295,12 @@ export const createGraphQLClient = (options: GraphQLClientOptions): GraphQLClien
       // token in its auth guard, before the resolver runs, so retrying one of
       // the single-operation documents the tools send does not repeat a write.
       let token = await accessToken(requestOptions, false);
-      let data = await attempt(query, variables, token, op, requestOptions);
+      let data = await attempt(query, variables, token, op, requestOptions, false);
       if (data === REJECTED) {
         options.tokens.invalidate(token);
         logger.info('access token rejected; retrying once with a fresh one', { op });
         token = await accessToken(requestOptions, true);
-        data = await attempt(query, variables, token, op, requestOptions);
+        data = await attempt(query, variables, token, op, requestOptions, true);
       }
       if (data === REJECTED) {
         options.tokens.invalidate(token);
