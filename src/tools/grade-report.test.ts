@@ -119,7 +119,7 @@ describe('grade_report', () => {
   it('reports an organization’s CRITICAL grade as provisional when the API says it awaits review', async () => {
     const { graphql } = api(() => ({ adjudicateReport: null }), {
       GetGradeReviewState: () => ({
-        reportAdjudication: { awaitingCriticalReview: true, criticalReview: null },
+        reportAdjudication: { awaitingCriticalReview: true, criticalReview: null, supersedesId: null },
       }),
     });
     harness = await connectTools({ graphql, grantedScopes: [...GRADER], viewerId: 'triager-1' });
@@ -140,7 +140,7 @@ describe('grade_report', () => {
   it('reports a CRITICAL grade that awaits no review as final, with nothing owed', async () => {
     const { graphql } = api(() => ({ adjudicateReport: null }), {
       GetGradeReviewState: () => ({
-        reportAdjudication: { awaitingCriticalReview: false, criticalReview: null },
+        reportAdjudication: { awaitingCriticalReview: false, criticalReview: null, supersedesId: null },
       }),
     });
     harness = await connectTools({ graphql, grantedScopes: [...GRADER], viewerId: 'triager-1' });
@@ -163,7 +163,12 @@ describe('grade_report', () => {
       'its review period has already ended without a review, so it stands',
     ],
   ])('does not say nothing is owed for a Critical BugSecure already %s', async (_how, outcome, said) => {
-    const grade = { awaitingCriticalReview: false, criticalReview: { outcome } };
+    // A changed grade is BugSecure's own, which replaced the organisation's.
+    const grade = {
+      awaitingCriticalReview: false,
+      criticalReview: { outcome },
+      supersedesId: outcome === 'CHANGED' ? 'adj-org' : null,
+    };
     const { graphql } = api(() => ({ adjudicateReport: null }), {
       GetGradeReviewState: () => ({ reportAdjudication: grade }),
     });
@@ -195,13 +200,39 @@ describe('grade_report', () => {
     expect(lines.find((l) => l.msg === 'tool error')).toMatchObject({ errorCode: 'UPSTREAM_ERROR' });
   });
 
+  // Between the write and the read-back the grade's review ended, then an appeal against it was decided
+  // and replaced it: the grade in force carries no review of its own, but it replaced another.
+  it('does not say nothing is owed for a Critical another grade has replaced since', async () => {
+    const { graphql } = api(() => ({ adjudicateReport: null }), {
+      GetGradeReviewState: () => ({
+        reportAdjudication: { awaitingCriticalReview: false, criticalReview: null, supersedesId: 'adj-org' },
+      }),
+    });
+    harness = await connectTools({ graphql, grantedScopes: [...GRADER], viewerId: 'triager-1' });
+
+    const result = await harness.call('grade_report', CRITICAL);
+
+    expect(result.isError).toBe(true);
+    const text = textOf(result);
+    expect(text).toContain(
+      'The grade WAS recorded without a certificate, but another grade has replaced it since',
+    );
+    expect(text).toContain('list_org_certificates (reportId)');
+    expect(text).toContain('do not retry');
+    expect(text).not.toContain('NO_REWARD_PAYABLE');
+  });
+
   // The API answers a resent write with what the first one wrote (no certificate), and a review can
   // end while the answer is lost: the read-back, not the replayed answer, says what happened since.
   it('resends a lost grade under its key once, then says a review that ended meanwhile issued any certificate', async () => {
     const grade = idempotentWrite(() => ({ adjudicateReport: null }), { drop: 1 });
     const { graphql, approvals } = api(grade, {
       GetGradeReviewState: () => ({
-        reportAdjudication: { awaitingCriticalReview: false, criticalReview: { outcome: 'CONFIRMED' } },
+        reportAdjudication: {
+          awaitingCriticalReview: false,
+          criticalReview: { outcome: 'CONFIRMED' },
+          supersedesId: null,
+        },
       }),
     });
     harness = await connectTools({ graphql, grantedScopes: [...GRADER], viewerId: 'triager-1' });
@@ -250,23 +281,48 @@ describe('grade_report', () => {
   it.each([
     ['no grade field at all', {}],
     ['a grade without its fields', { reportAdjudication: {} }],
-    ['a null flag', { reportAdjudication: { awaitingCriticalReview: null, criticalReview: null } }],
+    [
+      'a null flag',
+      { reportAdjudication: { awaitingCriticalReview: null, criticalReview: null, supersedesId: null } },
+    ],
     [
       'a flag that is a string',
-      { reportAdjudication: { awaitingCriticalReview: 'false', criticalReview: null } },
+      { reportAdjudication: { awaitingCriticalReview: 'false', criticalReview: null, supersedesId: null } },
     ],
-    ['no review field', { reportAdjudication: { awaitingCriticalReview: false } }],
+    ['no review field', { reportAdjudication: { awaitingCriticalReview: false, supersedesId: null } }],
     [
       'a review that is a string',
-      { reportAdjudication: { awaitingCriticalReview: false, criticalReview: 'CONFIRMED' } },
+      {
+        reportAdjudication: {
+          awaitingCriticalReview: false,
+          criticalReview: 'CONFIRMED',
+          supersedesId: null,
+        },
+      },
     ],
     [
       'a review outcome it does not know',
-      { reportAdjudication: { awaitingCriticalReview: false, criticalReview: { outcome: 'WITHDRAWN' } } },
+      {
+        reportAdjudication: {
+          awaitingCriticalReview: false,
+          criticalReview: { outcome: 'WITHDRAWN' },
+          supersedesId: null,
+        },
+      },
     ],
     [
       'a review recorded on a grade said to await one',
-      { reportAdjudication: { awaitingCriticalReview: true, criticalReview: { outcome: 'CONFIRMED' } } },
+      {
+        reportAdjudication: {
+          awaitingCriticalReview: true,
+          criticalReview: { outcome: 'CONFIRMED' },
+          supersedesId: null,
+        },
+      },
+    ],
+    [
+      'a replaced grade’s id that is not one',
+      { reportAdjudication: { awaitingCriticalReview: false, criticalReview: null, supersedesId: 42 } },
     ],
   ])('says the grade WAS recorded, guessing nothing, when the read-back has %s', async (_shape, data) => {
     const { graphql } = api(() => ({ adjudicateReport: null }), { GetGradeReviewState: () => data });
@@ -289,7 +345,9 @@ describe('grade_report', () => {
       GetGradeReviewState: () =>
         new Promise((resolve) =>
           setTimeout(() => {
-            resolve({ reportAdjudication: { awaitingCriticalReview: true, criticalReview: null } });
+            resolve({
+              reportAdjudication: { awaitingCriticalReview: true, criticalReview: null, supersedesId: null },
+            });
           }, 2_000),
         ),
     });
@@ -322,7 +380,7 @@ describe('grade_report', () => {
     // 401 (the token was revoked in between), and the fresh token takes longer than the call has left.
     const backend = api(() => ({ adjudicateReport: null }), {
       GetGradeReviewState: () => ({
-        reportAdjudication: { awaitingCriticalReview: true, criticalReview: null },
+        reportAdjudication: { awaitingCriticalReview: true, criticalReview: null, supersedesId: null },
       }),
     });
     const sent: string[] = [];

@@ -47,6 +47,7 @@ const ReviewStateSchema = z.object({
     .object({
       awaitingCriticalReview: z.boolean(),
       criticalReview: z.object({ outcome: z.enum(REVIEW_OUTCOMES) }).nullable(),
+      supersedesId: z.string().nullable(),
     })
     .refine((grade) => !(grade.awaitingCriticalReview && grade.criticalReview !== null))
     .nullable(),
@@ -64,8 +65,9 @@ const REVIEW_ENDED: Readonly<Record<(typeof REVIEW_OUTCOMES)[number], string>> =
  * says: on a bug bounty programme it does, on a vulnerability disclosure programme it is final at
  * once. Read from the grade in force, which every API version serves (not from the programme's
  * kind). That grade's review may already have ended between the write and this read (confirmed,
- * changed, or lapsed unreviewed): its end, not the write, then issued any certificate owed, so the
- * tool says so and names where to read it. The grade is already recorded: an answer that is unreadable,
+ * changed, or lapsed unreviewed), and an appeal decided since may even have replaced it: that, not
+ * the write, then issued any certificate owed, so the tool says so and names where to read it. An
+ * organisation's grade never replaces another, so a grade in force that does is not the one written. The grade is already recorded: an answer that is unreadable,
  * or not in by the time the call's is due, is said as such, never guessed.
  */
 const awaitsCriticalReview = async (
@@ -116,6 +118,19 @@ const awaitsCriticalReview = async (
         hint:
           'Read the report with get_org_report (adjudication.criticalReview says how its review ended) and ' +
           'its certificates with list_org_certificates (reportId), and tell the user; do not retry.',
+      },
+    );
+  }
+  if (grade.supersedesId !== null) {
+    context.logger.warn('graded, but another grade had already replaced it', { reportId });
+    throw new BugSecureError(
+      'UPSTREAM_ERROR',
+      'The grade WAS recorded without a certificate, but another grade has replaced it since (after its ' +
+        'review, on an appeal); any certificate owed is that grade’s.',
+      {
+        hint:
+          'Read the report with get_org_report (adjudication is the grade in force) and its certificates ' +
+          'with list_org_certificates (reportId), and tell the user; do not retry.',
       },
     );
   }
