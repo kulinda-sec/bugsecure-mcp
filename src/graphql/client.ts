@@ -105,6 +105,9 @@ const timeoutFor = (timeoutMs: number, answerBy: number | undefined): number =>
  */
 export class RequestNotSentError extends BugSecureError {}
 
+/** The longest a timer can wait: Node fires a longer one at once (TimeoutOverflowWarning). */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
 const dueBeforeSent = (): RequestNotSentError =>
   new RequestNotSentError(
     'UPSTREAM_UNAVAILABLE',
@@ -127,7 +130,8 @@ export const createGraphQLClient = (options: GraphQLClientOptions): GraphQLClien
   const accessToken = async (requestOptions: RequestOptions): Promise<string> => {
     const { signal, answerBy } = requestOptions;
     const token = options.tokens.getAccessToken(signal);
-    if (answerBy === undefined) return token;
+    // No deadline, or one further off than a timer can wait for (or not a number): nothing to bound.
+    if (answerBy === undefined || !(answerBy - Date.now() <= MAX_TIMER_MS)) return token;
     token.catch(() => undefined); // a rejection after this request stopped waiting is not reported
     let timer: ReturnType<typeof setTimeout> | undefined;
     const due = new Promise<never>((_resolve, reject) => {

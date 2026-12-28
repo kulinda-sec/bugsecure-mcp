@@ -543,6 +543,34 @@ describe('GraphQL client', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  // A timer cannot wait past 2^31-1 ms: Node would fire it at once (TimeoutOverflowWarning).
+  it.each([
+    ['no end', Number.POSITIVE_INFINITY],
+    ['thirty days away', 30 * 24 * 60 * 60 * 1_000],
+  ])('waits for an access token as usual when the answer is due %s', async (_when, ahead) => {
+    const warnings: string[] = [];
+    const onWarning = (warning: Error): void => {
+      warnings.push(warning.name);
+    };
+    process.on('warning', onWarning);
+    try {
+      const fetch = vi.fn(() => Promise.resolve(jsonResponse({ data: { programs: [] } })));
+      const provider: AccessTokenProvider & { invalidated: string[] } = {
+        invalidated: [],
+        getAccessToken: () => lateToken(50),
+        invalidate: () => undefined,
+      };
+      await expect(
+        client(fetch, provider).request(SearchProgramsDocument, vars, { answerBy: Date.now() + ahead }),
+      ).resolves.toEqual({ programs: [] });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      await sleep(10); // a warning is emitted on the next tick
+      expect(warnings).not.toContain('TimeoutOverflowWarning');
+    } finally {
+      process.off('warning', onWarning);
+    }
+  });
+
   it('bounds the fresh token after a 401 the same way, leaving the shared refresh to end on its own', async () => {
     let calls = 0;
     const provider: AccessTokenProvider & { invalidated: string[] } = {
