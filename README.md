@@ -229,6 +229,11 @@ terms, approving and publishing a disclosure, your avatar, assigning a report
 to someone else, an organization's own appeals and everything on the "never"
 list below stay on the BugSecure website.
 
+`raise_appeal` refuses, before you are asked to approve anything, an appeal on
+a Critical grade still awaiting BugSecure's review, which BugSecure would
+refuse; it reads the grade with `reports:read` to tell. Without that permission
+it cannot check first: you approve the appeal, and BugSecure then refuses it.
+
 The organization-side write tools, and `list_org_certificates`, also need
 `profile:read`: before them the server checks the account's roles and refuses
 BugSecure staff accounts (staff use BugSecure's own admin tools). Where a token holds both

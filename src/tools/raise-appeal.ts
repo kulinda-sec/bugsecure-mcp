@@ -25,7 +25,8 @@ export const raiseAppeal = defineTool({
     'of appeals per report is limited, so only call this when the user explicitly asked to appeal; they ' +
     'read and approve the exact grounds on BugSecure first, next to the grade contested. Get the grade’s ' +
     'id from get_report (adjudication.id). Appeals must be raised before the appeal window closes, and ' +
-    'not while a Critical grade awaits BugSecure’s review.',
+    'not while a Critical grade awaits BugSecure’s review. Without reports:read this is not checked first: ' +
+    'the user approves, then BugSecure refuses the appeal.',
   requiredScopes: ['reports:write'],
   // Safety lookup: the report must be the caller's own and the grade the one in force on it.
   optionalScopes: ['reports:read'],

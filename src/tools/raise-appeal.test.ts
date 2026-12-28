@@ -207,6 +207,38 @@ describe('raise_appeal', () => {
     expect(withoutLookups(graphql.calls)).toEqual([]);
   });
 
+  // The same pending Critical under both scope sets: refused before asking with reports:read; without
+  // it the user is asked, approves, and only then does BugSecure refuse the appeal.
+  it.each([
+    [['reports:write', 'reports:read'], 0],
+    [['reports:write'], 1],
+  ] as const)(
+    'with %j, an appeal on a pending Critical is refused after %d approval(s)',
+    async (scopes, asked) => {
+      const { graphql, approvals } = api(
+        () => {
+          throw new BugSecureError(
+            'INVALID_INPUT',
+            'BugSecure refused the input: this Critical grade is awaiting BugSecure’s review.',
+          );
+        },
+        { awaitingCriticalReview: true },
+      );
+      harness = await connectTools({ graphql, grantedScopes: [...scopes] });
+      const result = await harness.call('raise_appeal', { reportId: 'r1', adjudicationId: 'a1', grounds });
+      expect(result.isError).toBe(true);
+      expect(approvals.created).toHaveLength(asked);
+      expect(harness.prompts).toHaveLength(asked);
+      expect(withoutLookups(graphql.calls).map((c) => c.operation)).toEqual(
+        asked === 0 ? [] : ['RaiseAppeal'],
+      );
+      const tool = (await harness.client.listTools()).tools.find((t) => t.name === 'raise_appeal');
+      expect(tool?.description).toContain(
+        'Without reports:read this is not checked first: the user approves, then BugSecure refuses the appeal.',
+      );
+    },
+  );
+
   it('asks without the check when reports:read is not granted (the API enforces it)', async () => {
     const { graphql } = api();
     harness = await connectTools({ graphql, grantedScopes: ['reports:write'] });
