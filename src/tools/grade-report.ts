@@ -102,7 +102,7 @@ const awaitsCriticalReview = async (
   if (grade.criticalReview !== null) {
     context.logger.warn('graded, but BugSecure had already reviewed the grade', { reportId });
     throw new BugSecureError(
-      'CONFLICT',
+      'UPSTREAM_ERROR',
       'The grade WAS recorded and issued no certificate itself, but BugSecure has already reviewed it: ' +
         'any certificate owed was issued by that review, not by this grade.',
       {

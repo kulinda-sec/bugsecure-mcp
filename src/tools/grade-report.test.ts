@@ -19,6 +19,7 @@ import { connectTools, type Harness, textOf } from '../../test/helpers/tool-harn
 import { BugSecureError } from '../errors.js';
 import { type AccessTokenProvider, createGraphQLClient } from '../graphql/client.js';
 import { mapGraphQLErrors } from '../graphql/errors.js';
+import { createLogger } from '../logger.js';
 import { GetGradeReviewStateDocument, GradeReportDocument } from '../graphql/generated.js';
 
 const ARGS = SAMPLE_ARGS.grade_report ?? {};
@@ -162,7 +163,12 @@ describe('grade_report', () => {
     const { graphql } = api(() => ({ adjudicateReport: null }), {
       GetGradeReviewState: () => ({ reportAdjudication: grade }),
     });
-    harness = await connectTools({ graphql, grantedScopes: [...GRADER], viewerId: 'triager-1' });
+    const lines: Record<string, unknown>[] = [];
+    const logger = createLogger({
+      level: 'info',
+      write: (line) => lines.push(JSON.parse(line) as Record<string, unknown>),
+    });
+    harness = await connectTools({ graphql, grantedScopes: [...GRADER], viewerId: 'triager-1', logger });
 
     const result = await harness.call('grade_report', CRITICAL);
 
@@ -178,6 +184,8 @@ describe('grade_report', () => {
       'GradeReport',
       'GetGradeReviewState',
     ]);
+    // As the tool's other "the grade WAS recorded" answers: CONFLICT means refused, nothing sent.
+    expect(lines.find((l) => l.msg === 'tool error')).toMatchObject({ errorCode: 'UPSTREAM_ERROR' });
   });
 
   it('says the grade WAS recorded when whether it awaits review cannot be read back', async () => {
