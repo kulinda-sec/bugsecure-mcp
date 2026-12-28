@@ -15,6 +15,7 @@ import {
   operationNameOf,
   withoutLookups,
 } from '../../test/helpers/fake-graphql.js';
+import { certificate as issued, reportDetail } from '../../test/helpers/report-fixtures.js';
 import { SAMPLE_ARGS } from '../../test/helpers/sample-args.js';
 import { connectTools, type Harness, textOf } from '../../test/helpers/tool-harness.js';
 import { BugSecureError } from '../errors.js';
@@ -189,7 +190,7 @@ describe('grade_report', () => {
     if (outcome === 'LAPSED') expect(text).not.toContain('reviewed it');
     expect(text).toContain('adjudication.criticalReview says how its review ended');
     expect(text).toContain('get_org_report');
-    expect(text).toContain('list_org_certificates (reportId)');
+    expect(text).toContain('list_org_certificates (the organisation’s id and this reportId)');
     expect(text).toContain('do not retry');
     expect(text).not.toContain('NO_REWARD_PAYABLE');
     expect(withoutLookups(graphql.calls).map((c) => c.operation)).toEqual([
@@ -217,7 +218,7 @@ describe('grade_report', () => {
     expect(text).toContain(
       'The grade WAS recorded without a certificate, but another grade has replaced it since',
     );
-    expect(text).toContain('list_org_certificates (reportId)');
+    expect(text).toContain('list_org_certificates (the organisation’s id and this reportId)');
     expect(text).toContain('do not retry');
     expect(text).not.toContain('NO_REWARD_PAYABLE');
   });
@@ -249,8 +250,84 @@ describe('grade_report', () => {
     expect(textOf(result)).toContain(
       'The grade WAS recorded without a certificate, but BugSecure has already reviewed it and confirmed it',
     );
-    expect(textOf(result)).toContain('list_org_certificates (reportId)');
+    expect(textOf(result)).toContain('list_org_certificates (the organisation’s id and this reportId)');
     expect(textOf(result)).not.toContain('NO_REWARD_PAYABLE');
+  });
+
+  // The read-back failed, and by the time the caller looks, BugSecure has confirmed the grade and the
+  // review issued its certificate: the hint names every field that settles it, then the certificates.
+  it('names what settles a grade whose read-back failed, then its certificates, then the website', async () => {
+    const reviewed = {
+      id: 'adj1',
+      severity: 'CRITICAL',
+      cvssVersion: '3.1',
+      cvssVector: CRITICAL.cvssVector,
+      cvssScore: 9.8,
+      cweId: null,
+      vrtNodeId: CRITICAL.vrtNodeId,
+      amount: 5_000_000,
+      currency: 'XOF',
+      amountBasis: 'GRID_FLOOR',
+      amountReason: null,
+      reasoning: 'Remote code execution.',
+      deviationReason: null,
+      decisionVector: null,
+      supersedesId: null,
+      side: 'ORGANIZATION',
+      awaitingCriticalReview: false,
+      criticalReviewDueAt: null,
+      criticalReview: {
+        outcome: 'CONFIRMED',
+        createdAt: '2026-09-24T10:00:00.000Z',
+        supersedingAdjudicationId: null,
+      },
+      createdAt: '2026-09-23T10:00:00.000Z',
+    };
+    const { graphql } = api(() => ({ adjudicateReport: null }), {
+      GetGradeReviewState: () => {
+        throw new BugSecureError('UPSTREAM_UNAVAILABLE', 'The BugSecure API timed out.');
+      },
+      GetOrgReport: () => ({
+        report: { ...reportDetail('r1'), assignedTriage: null },
+        reportComments: [],
+        reportTransitions: [],
+        reportAdjudication: reviewed,
+        reportAppeals: [],
+      }),
+      ListOrgCertificates: () => ({
+        organizationCertificates: [
+          {
+            ...issued('0042', 'ISSUED', false),
+            reportId: 'r1',
+            researcherId: 'u1',
+            researcherUsername: 'ada',
+          },
+        ],
+      }),
+    });
+    harness = await connectTools({ graphql, grantedScopes: [...GRADER], viewerId: 'triager-1' });
+
+    const text = textOf(await harness.call('grade_report', CRITICAL));
+
+    expect(text).toContain('The grade WAS recorded and issued no certificate');
+    for (const field of ['awaitingCriticalReview', 'criticalReview', 'supersedesId'])
+      expect(text).toContain(field);
+    expect(text).toContain('list_org_certificates (the organisation’s id and this reportId)');
+    expect(text).toContain('the BugSecure website');
+    expect(text).toContain('do not retry the grade');
+    // The reads it names answer it: the review that ended, and the certificate that review issued.
+    const report = await harness.call('get_org_report', { reportId: 'r1' });
+    expect(report.structuredContent).toMatchObject({
+      adjudication: {
+        awaitingCriticalReview: false,
+        criticalReview: { outcome: 'CONFIRMED' },
+        supersedesId: null,
+      },
+    });
+    const owed = await harness.call('list_org_certificates', { organizationId: 'o1', reportId: 'r1' });
+    expect(owed.structuredContent).toMatchObject({
+      certificates: [{ reference: 'BSC-2026-0042', reportId: 'r1' }],
+    });
   });
 
   it('says the grade WAS recorded when whether it awaits review cannot be read back', async () => {

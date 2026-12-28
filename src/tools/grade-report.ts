@@ -53,6 +53,16 @@ const ReviewStateSchema = z.object({
     .nullable(),
 });
 
+/**
+ * The end of every hint after a grade that WAS recorded: what is owed is read from the report's
+ * certificates before the user is told, from the website if the reads fail, and the grade is never
+ * sent again.
+ */
+const THEN_CERTIFICATES =
+  'then read the report’s certificates with list_org_certificates (the organisation’s id and this reportId) ' +
+  'before telling the user what is owed (if those reads fail too, the grade and any certificate are on the ' +
+  'BugSecure website); do not retry the grade.';
+
 /** How a Critical's review ended, as said to the user: a lapsed one was reviewed by nobody. */
 const REVIEW_ENDED: Readonly<Record<(typeof REVIEW_OUTCOMES)[number], string>> = {
   CONFIRMED: 'BugSecure has already reviewed it and confirmed it',
@@ -81,7 +91,11 @@ const awaitsCriticalReview = async (
         'review: on a bug bounty programme an organisation’s Critical does; on a vulnerability disclosure ' +
         'programme it is final.',
       {
-        hint: 'Read the report with get_org_report (adjudication.awaitingCriticalReview says which) and tell the user; do not retry.',
+        hint:
+          'Read the report with get_org_report. In its adjudication (the grade in force), ' +
+          'awaitingCriticalReview says whether it still awaits BugSecure’s review, criticalReview how that ' +
+          'review ended, and a supersedesId that another grade has replaced the one just recorded; ' +
+          THEN_CERTIFICATES,
         cause,
       },
     );
@@ -116,8 +130,8 @@ const awaitsCriticalReview = async (
         'any certificate owed was issued then.',
       {
         hint:
-          'Read the report with get_org_report (adjudication.criticalReview says how its review ended) and ' +
-          'its certificates with list_org_certificates (reportId), and tell the user; do not retry.',
+          'Read the report with get_org_report (adjudication.criticalReview says how its review ended), ' +
+          THEN_CERTIFICATES,
       },
     );
   }
@@ -129,8 +143,7 @@ const awaitsCriticalReview = async (
         'review, on an appeal); any certificate owed is that grade’s.',
       {
         hint:
-          'Read the report with get_org_report (adjudication is the grade in force) and its certificates ' +
-          'with list_org_certificates (reportId), and tell the user; do not retry.',
+          'Read the report with get_org_report (adjudication is the grade in force), ' + THEN_CERTIFICATES,
       },
     );
   }
