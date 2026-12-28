@@ -239,6 +239,30 @@ describe('raise_appeal', () => {
     },
   );
 
+  // The API always sends the flag as a boolean; anything else is not taken for "not awaiting review".
+  it.each([
+    ['no flag', { id: 'a1' }],
+    ['a null flag', { id: 'a1', awaitingCriticalReview: null }],
+    ['the string "false"', { id: 'a1', awaitingCriticalReview: 'false' }],
+  ])('refuses, before asking, a grade read back with %s', async (_shape, grade) => {
+    const approvals = fakeAgentApprovals('approve');
+    const graphql = fakeGraphQL({
+      ...lookups(),
+      ...approvals.handlers,
+      GetAppealTarget: (v) => ({
+        report: { id: v.reportId, reporter: { id: 'researcher-1' } },
+        reportAdjudication: grade,
+      }),
+      RaiseAppeal: () => raised,
+    });
+    harness = await connectTools({ graphql, grantedScopes: ['reports:write', 'reports:read'] });
+    const result = await harness.call('raise_appeal', { reportId: 'r1', adjudicationId: 'a1', grounds });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain('Nothing was sent');
+    expect(approvals.created).toHaveLength(0);
+    expect(withoutLookups(graphql.calls)).toEqual([]);
+  });
+
   it('asks without the check when reports:read is not granted (the API enforces it)', async () => {
     const { graphql } = api();
     harness = await connectTools({ graphql, grantedScopes: ['reports:write'] });

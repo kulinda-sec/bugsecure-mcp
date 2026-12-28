@@ -76,10 +76,18 @@ export const raiseAppeal = defineTool({
         );
       }
       // BugSecure refuses the appeal until its review of the Critical is over: not asked for in vain.
-      if (target.reportAdjudication.awaitingCriticalReview) {
+      // The flag decides only as the boolean the API sends; anything else is a grade not checked.
+      const awaiting: unknown = target.reportAdjudication.awaitingCriticalReview;
+      if (awaiting === true) {
         throw new BugSecureError(
           'CONFLICT',
           'Nothing was sent: this Critical grade awaits BugSecure’s review, and it can be appealed only once the review is over (get_report shows adjudication.awaitingCriticalReview).',
+        );
+      }
+      if (awaiting !== false) {
+        throw new BugSecureError(
+          'UPSTREAM_ERROR',
+          'Nothing was sent: BugSecure did not say whether this grade awaits its review, so it could not be checked. Try again.',
         );
       }
     }

@@ -39,8 +39,8 @@ const readRef =
 /**
  * The read-back, as the API's schema serves it. The client trusts the schema for the shape of an
  * answer; this one decides what the tool says is owed, so any other shape (a flag that is not a
- * boolean, a review that is not one, a review recorded on a grade said to still await one) is
- * treated as unread, never as an answer.
+ * boolean, a review that is not one, a review or a replaced grade on a grade said to still await
+ * one) is treated as unread, never as an answer.
  */
 const ReviewStateSchema = z.object({
   reportAdjudication: z
@@ -49,7 +49,11 @@ const ReviewStateSchema = z.object({
       criticalReview: z.object({ outcome: z.enum(REVIEW_OUTCOMES) }).nullable(),
       supersedesId: z.string().nullable(),
     })
-    .refine((grade) => !(grade.awaitingCriticalReview && grade.criticalReview !== null))
+    // A grade awaiting review is the organisation's own: never reviewed yet, never a replacement.
+    .refine(
+      (grade) =>
+        !(grade.awaitingCriticalReview && (grade.criticalReview !== null || grade.supersedesId !== null)),
+    )
     .nullable(),
 });
 

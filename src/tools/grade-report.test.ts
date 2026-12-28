@@ -354,6 +354,42 @@ describe('grade_report', () => {
     }
   });
 
+  // Every combination of the three fields: the ones the API sends decide, the others are unread. An
+  // organisation's grade never replaces another, so one awaiting review cannot carry a supersedesId.
+  it.each([
+    [false, null, null, 'NO_REWARD_PAYABLE'],
+    [true, null, null, 'AWAITING_CRITICAL_REVIEW'],
+    [false, 'CONFIRMED', null, 'reviewed it and confirmed it'],
+    [false, 'LAPSED', null, 'ended without a review'],
+    [false, 'CHANGED', 'adj-org', 'replaced it with its own grade'],
+    [false, null, 'adj-org', 'another grade has replaced it since'],
+    [true, 'CONFIRMED', null, 'did not say whether it awaits its review'],
+    [true, null, 'adj-org', 'did not say whether it awaits its review'],
+  ])(
+    'reads awaiting %s, review %s, replacing %s as %s',
+    async (awaitingCriticalReview, outcome, supersedesId, expected) => {
+      const { graphql } = api(() => ({ adjudicateReport: null }), {
+        GetGradeReviewState: () => ({
+          reportAdjudication: {
+            awaitingCriticalReview,
+            criticalReview: outcome === null ? null : { outcome },
+            supersedesId,
+          },
+        }),
+      });
+      harness = await connectTools({ graphql, grantedScopes: [...GRADER], viewerId: 'triager-1' });
+
+      const result = await harness.call('grade_report', CRITICAL);
+
+      if (expected === 'NO_REWARD_PAYABLE' || expected === 'AWAITING_CRITICAL_REVIEW')
+        expect(result.structuredContent).toEqual({ outcome: expected, certificate: null });
+      else {
+        expect(result.isError).toBe(true);
+        expect(textOf(result)).toContain(expected);
+      }
+    },
+  );
+
   // The client trusts the API's schema for the shape of an answer; this one decides what is owed.
   it.each([
     ['no grade field at all', {}],
