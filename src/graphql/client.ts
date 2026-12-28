@@ -108,16 +108,23 @@ const timeoutFor = (timeoutMs: number, answerBy: number | undefined): number =>
  * reads only the code; a write's caller can tell from it that the API ran nothing for this request
  * (tools/shared/write-retry.ts): a refused token is refused before anything runs.
  */
-export class RequestNotSentError extends BugSecureError {}
+export class RequestNotSentError extends BugSecureError {
+  /** Whether it was sent once, and refused for its access token, before it could not be sent again. */
+  readonly tokenRefused: boolean;
+
+  constructor(tokenRefused: boolean) {
+    super(
+      'UPSTREAM_UNAVAILABLE',
+      tokenRefused
+        ? 'The BugSecure API timed out: the answer was due before the request, refused for its access token, could be sent again.'
+        : 'The BugSecure API timed out: the answer was due before the request could be sent.',
+    );
+    this.tokenRefused = tokenRefused;
+  }
+}
 
 /** The longest a timer can wait: Node fires a longer one at once (TimeoutOverflowWarning). */
 const MAX_TIMER_MS = 2 ** 31 - 1;
-
-const dueBeforeSent = (): RequestNotSentError =>
-  new RequestNotSentError(
-    'UPSTREAM_UNAVAILABLE',
-    'The BugSecure API timed out: the answer was due before the request could be sent.',
-  );
 
 export const createGraphQLClient = (options: GraphQLClientOptions): GraphQLClient => {
   const fetchFn = options.fetch ?? globalThis.fetch;
@@ -132,7 +139,7 @@ export const createGraphQLClient = (options: GraphQLClientOptions): GraphQLClien
    * request's concern. Running out is a timeout, never a cancellation; the
    * caller's own cancellation is the provider's to honour, as without `answerBy`.
    */
-  const accessToken = async (requestOptions: RequestOptions): Promise<string> => {
+  const accessToken = async (requestOptions: RequestOptions, tokenRefused: boolean): Promise<string> => {
     const { signal, answerBy } = requestOptions;
     const token = options.tokens.getAccessToken(signal);
     // No deadline, or one further off than a timer can wait for (or not a number): nothing to bound.
@@ -142,7 +149,7 @@ export const createGraphQLClient = (options: GraphQLClientOptions): GraphQLClien
     const due = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(
         () => {
-          reject(dueBeforeSent());
+          reject(new RequestNotSentError(tokenRefused));
         },
         Math.max(0, answerBy - Date.now()),
       );
@@ -150,7 +157,7 @@ export const createGraphQLClient = (options: GraphQLClientOptions): GraphQLClien
     try {
       const ready = await Promise.race([token, due]);
       // Ready, but only once the answer was due: the request is not sent.
-      if (Date.now() >= answerBy) throw dueBeforeSent();
+      if (Date.now() >= answerBy) throw new RequestNotSentError(tokenRefused);
       return ready;
     } finally {
       clearTimeout(timer);
@@ -258,12 +265,12 @@ export const createGraphQLClient = (options: GraphQLClientOptions): GraphQLClien
       // fresh one (stdio: refreshed; hosted: re-exchanged). The API refuses a
       // token in its auth guard, before the resolver runs, so retrying one of
       // the single-operation documents the tools send does not repeat a write.
-      let token = await accessToken(requestOptions);
+      let token = await accessToken(requestOptions, false);
       let data = await attempt(query, variables, token, op, requestOptions);
       if (data === REJECTED) {
         options.tokens.invalidate(token);
         logger.info('access token rejected; retrying once with a fresh one', { op });
-        token = await accessToken(requestOptions);
+        token = await accessToken(requestOptions, true);
         data = await attempt(query, variables, token, op, requestOptions);
       }
       if (data === REJECTED) {

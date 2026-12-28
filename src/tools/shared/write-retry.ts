@@ -107,23 +107,35 @@ const notSent = (cause: unknown): BugSecureError =>
     { cause },
   );
 
+/**
+ * What became of the one resend: none was made (no time), one was answered without confirming
+ * the change, or one was refused for its access token (running nothing) and not sent again in time.
+ */
+type Resend = 'none' | 'unconfirmed' | 'token-refused';
+
+const RESEND: Readonly<Record<Resend, string>> = {
+  none: 'this call had no time left to resend it with the same idempotency key',
+  unconfirmed: 'one resend with the same idempotency key got no confirmation either',
+  'token-refused':
+    'one resend with the same idempotency key was refused for its access token, and this call had no ' +
+    'time left to send it again',
+};
+
 /** The failure a write ends in when its request did not confirm it, and the resend did not either or could not be made. */
-const outcomeUnknown = (cause: unknown, resent: boolean): BugSecureError => {
+const outcomeUnknown = (cause: unknown, resend: Resend): BugSecureError => {
   // BugSecureError messages are safe to show (upstream text is already fenced).
   // Raw errors may contain secrets. Keep the resend's hint out: advice to retry
   // or approve again is unsafe until the first request's outcome is checked.
+  // `cause` is the last answer that came back: the resend's only when it was one.
   const detail =
     cause instanceof BugSecureError
-      ? `The ${resent ? 'resend' : 'request'} failed: ${cause.message}\n\n`
+      ? `The ${resend === 'unconfirmed' ? 'resend' : 'request'} failed: ${cause.message}\n\n`
       : '';
-  const resend = resent
-    ? 'one resend with the same idempotency key got no confirmation either'
-    : 'this call had no time left to resend it with the same idempotency key';
   return new BugSecureError(
     'UPSTREAM_UNAVAILABLE',
     detail +
       'BugSecure did not confirm this change (the request was sent, then its answer was lost or was an ' +
-      `error on BugSecure’s side, and ${resend}). The first request may still have been made.`,
+      `error on BugSecure’s side, and ${RESEND[resend]}). The first request may still have been made.`,
     { hint: OUTCOME_UNKNOWN_HINT, cause },
   );
 };
@@ -150,7 +162,7 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
         first = error;
         if (timeLeft(requestOptions.answerBy) < MIN_RESEND_MS) {
           options.logger.info('write answer lost; no time left in this call for the resend');
-          throw outcomeUnknown(error, false);
+          throw outcomeUnknown(error, 'none');
         }
         options.logger.info('write answer lost; resending once with the same idempotency key');
       }
@@ -164,9 +176,12 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
           return await graphql.request(document, variables, requestOptions);
         } catch (error) {
           if (signal?.aborted) throw error;
-          // Not sent in time: the outcome is the one of what was sent before (a resend only if
-          // one was answered "still running").
-          if (error instanceof RequestNotSentError) throw outcomeUnknown(answered, attempt > 0);
+          // Not sent in time: the outcome is the one of what was sent before (a resend counts if it
+          // was answered "still running", or went out and was refused for its access token).
+          if (error instanceof RequestNotSentError) {
+            const resend = attempt > 0 ? 'unconfirmed' : error.tokenRefused ? 'token-refused' : 'none';
+            throw outcomeUnknown(answered, resend);
+          }
           const code = error instanceof BugSecureError ? error.code : undefined;
           const inProgress = code === 'REQUEST_IN_PROGRESS';
           const delay = delays[attempt];
@@ -181,7 +196,7 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
           }
           // A refusal may precede the key lookup, or come from reading a committed
           // result. Neither establishes that the first request did not commit.
-          throw outcomeUnknown(error, true);
+          throw outcomeUnknown(error, 'unconfirmed');
         }
       }
     },

@@ -392,6 +392,30 @@ describe('resendingLostWrites', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  it('says a resend went out when the API refused its token and the fresh one came too late', async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('<html>bad gateway</html>', { status: 502 }))
+      .mockResolvedValueOnce(new Response('', { status: 401 }));
+    const error: unknown = await apiClient(
+      lateTokens((call) => call === 3),
+      fetch,
+    )
+      .request(AddReportCommentDocument, variables, { answerBy: Date.now() + MIN_RESEND_MS + 300 })
+      .catch((e: unknown) => e);
+    expect((error as BugSecureError).code).toBe('UPSTREAM_UNAVAILABLE');
+    expect((error as BugSecureError).hint).toBe(OUTCOME_UNKNOWN_HINT);
+    expect((error as BugSecureError).message).toContain(
+      'The request failed: The BugSecure API returned an unreadable response (HTTP 502).',
+    );
+    expect((error as BugSecureError).message).toContain(
+      'one resend with the same idempotency key was refused for its access token',
+    );
+    expect((error as BugSecureError).message).not.toContain('no time left to resend it');
+    expect((error as BugSecureError).message).toContain('The first request may still have been made.');
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it('counts a resend answered “still running” when asking again could not be sent in time', async () => {
     const fetch = vi
       .fn()
