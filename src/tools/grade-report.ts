@@ -52,13 +52,20 @@ const ReviewStateSchema = z.object({
     .nullable(),
 });
 
+/** How a Critical's review ended, as said to the user: a lapsed one was reviewed by nobody. */
+const REVIEW_ENDED: Readonly<Record<(typeof REVIEW_OUTCOMES)[number], string>> = {
+  CONFIRMED: 'BugSecure has already reviewed it and confirmed it',
+  CHANGED: 'BugSecure has already reviewed it and replaced it with its own grade',
+  LAPSED: 'its review period has already ended without a review, so it stands',
+};
+
 /**
  * Whether the organisation's CRITICAL grade just recorded waits on BugSecure's review, as the API
  * says: on a bug bounty programme it does, on a vulnerability disclosure programme it is final at
  * once. Read from the grade in force, which every API version serves (not from the programme's
- * kind). That grade may already have been reviewed between the write and this read (confirmed,
- * changed, or lapsed): the review, not the write, then issued any certificate owed, so the tool
- * says so and names where to read it. The grade is already recorded: an answer that is unreadable,
+ * kind). That grade's review may already have ended between the write and this read (confirmed,
+ * changed, or lapsed unreviewed): its end, not the write, then issued any certificate owed, so the
+ * tool says so and names where to read it. The grade is already recorded: an answer that is unreadable,
  * or not in by the time the call's is due, is said as such, never guessed.
  */
 const awaitsCriticalReview = async (
@@ -100,14 +107,14 @@ const awaitsCriticalReview = async (
   }
   if (grade.awaitingCriticalReview) return true;
   if (grade.criticalReview !== null) {
-    context.logger.warn('graded, but BugSecure had already reviewed the grade', { reportId });
+    context.logger.warn('graded, but the review of the grade had already ended', { reportId });
     throw new BugSecureError(
       'UPSTREAM_ERROR',
-      'The grade WAS recorded and issued no certificate itself, but BugSecure has already reviewed it: ' +
-        'any certificate owed was issued by that review, not by this grade.',
+      `The grade WAS recorded without a certificate, but ${REVIEW_ENDED[grade.criticalReview.outcome]}; ` +
+        'any certificate owed was issued then.',
       {
         hint:
-          'Read the report with get_org_report (adjudication.criticalReview says how it was reviewed) and ' +
+          'Read the report with get_org_report (adjudication.criticalReview says how its review ended) and ' +
           'its certificates with list_org_certificates (reportId), and tell the user; do not retry.',
       },
     );

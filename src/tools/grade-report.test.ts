@@ -152,14 +152,17 @@ describe('grade_report', () => {
 
   // A review can end between the write and the read-back: on a bug bounty programme the grade in
   // force is then the reviewed one, and the certificate, if the grid pays, came from the review.
+  // Each way it ends is said as it is: nobody reviewed a grade whose review lapsed.
   it.each([
-    ['confirmed', { awaitingCriticalReview: false, criticalReview: { outcome: 'CONFIRMED' } }],
-    ['changed', { awaitingCriticalReview: false, criticalReview: { outcome: 'CHANGED' } }],
+    ['confirmed', 'CONFIRMED', 'BugSecure has already reviewed it and confirmed it'],
+    ['changed', 'CHANGED', 'BugSecure has already reviewed it and replaced it with its own grade'],
     [
       'let stand when the review lapsed',
-      { awaitingCriticalReview: false, criticalReview: { outcome: 'LAPSED' } },
+      'LAPSED',
+      'its review period has already ended without a review, so it stands',
     ],
-  ])('does not say nothing is owed for a Critical BugSecure already %s', async (_how, grade) => {
+  ])('does not say nothing is owed for a Critical BugSecure already %s', async (_how, outcome, said) => {
+    const grade = { awaitingCriticalReview: false, criticalReview: { outcome } };
     const { graphql } = api(() => ({ adjudicateReport: null }), {
       GetGradeReviewState: () => ({ reportAdjudication: grade }),
     });
@@ -174,8 +177,11 @@ describe('grade_report', () => {
 
     expect(result.isError).toBe(true);
     const text = textOf(result);
-    expect(text).toContain('The grade WAS recorded and issued no certificate itself');
-    expect(text).toContain('BugSecure has already reviewed it');
+    expect(text).toContain(
+      `The grade WAS recorded without a certificate, but ${said}; any certificate owed was issued then.`,
+    );
+    if (outcome === 'LAPSED') expect(text).not.toContain('reviewed it');
+    expect(text).toContain('adjudication.criticalReview says how its review ended');
     expect(text).toContain('get_org_report');
     expect(text).toContain('list_org_certificates (reportId)');
     expect(text).toContain('do not retry');
