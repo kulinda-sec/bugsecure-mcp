@@ -66,7 +66,7 @@ import {
 } from './approval.js';
 import { publish } from './json-schema.js';
 import { partRequestId } from './shared/request-id.js';
-import { resendingLostWrites } from './shared/write-retry.js';
+import { NOT_SENT_HINT, resendingLostWrites } from './shared/write-retry.js';
 
 /**
  * MCP tool annotations. All four hints are REQUIRED here (they are optional in
@@ -511,10 +511,13 @@ export const approvedWrite = (
           timing.minWriteAttemptMs ?? MIN_WRITE_ATTEMPT_MS,
         );
         if (attemptMs === null) {
+          // Before the first part, nothing of this call went out: the approval is unused, and the same
+          // call sends it at once. Later, what remains is another payload, approved anew (the code's hint).
           return Promise.reject(
             new BugSecureError(
               'CALL_DEADLINE',
               `Part ${String(index + 1)} of ${String(parts.length)} was not sent.`,
+              index === 0 ? { hint: NOT_SENT_HINT } : {},
             ),
           );
         }

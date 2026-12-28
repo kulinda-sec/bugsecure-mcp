@@ -100,15 +100,28 @@ const wait = (ms: number, signal: AbortSignal | undefined): Promise<void> => {
 };
 
 /**
- * The failure a write ends in when the API client did not send it: the API ran nothing for it. Said
- * of this change only, so it stays true for one part of several, after others were written.
+ * What to do after an approved write this attempt did not send. The approval the user gave is
+ * still unused, so a call with the same arguments finds it and sends the change at once, with no
+ * second look; and if another call used it meanwhile (the same change asked for twice at once),
+ * the change may already be made.
+ */
+export const NOT_SENT_HINT =
+  'Calling this tool again with the same arguments while the user’s approval is still valid sends this ' +
+  'change at once, without asking them again: ask the user whether they still want it before calling ' +
+  'again. If another call may have used that approval (the same change asked for twice at once), ' +
+  CHECK_BEFORE_REAPPROVING;
+
+/**
+ * The failure a write ends in when the API client did not send it: the API ran nothing for this
+ * attempt. Said of this attempt and this change only, so it stays true for one part of several,
+ * after others were written, and when another call made the same change with the same approval.
  */
 const notSent = (cause: unknown): BugSecureError =>
   new BugSecureError(
     'CALL_DEADLINE',
-    'This change was not written: this call ran out of time before it could be sent to BugSecure with a ' +
-      'valid access token.',
-    { cause },
+    'This attempt did not write this change: this call ran out of time before it could be sent to ' +
+      'BugSecure with a valid access token.',
+    { cause, hint: NOT_SENT_HINT },
   );
 
 /**

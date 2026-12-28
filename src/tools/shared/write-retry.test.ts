@@ -7,7 +7,7 @@ import { mapGraphQLErrors } from '../../graphql/errors.js';
 import { AddReportCommentDocument, GetReportRefDocument } from '../../graphql/generated.js';
 import { silentLogger } from '../../logger.js';
 import { withResponseNonce } from '../../untrusted.js';
-import { MIN_RESEND_MS, OUTCOME_UNKNOWN_HINT, resendingLostWrites } from './write-retry.js';
+import { MIN_RESEND_MS, NOT_SENT_HINT, OUTCOME_UNKNOWN_HINT, resendingLostWrites } from './write-retry.js';
 
 const posted = { id: 'c9', reportId: 'r1', isInternal: false, createdAt: '2026-09-21T10:00:00.000Z' };
 const variables = {
@@ -364,7 +364,8 @@ describe('resendingLostWrites', () => {
     expect(error).toBeInstanceOf(BugSecureError);
     expect((error as BugSecureError).code).toBe('CALL_DEADLINE');
     const text = describeError(error as BugSecureError, 'local');
-    expect(text).toContain('This change was not written');
+    expect(text).toContain('This attempt did not write this change');
+    expect(text).toContain(NOT_SENT_HINT);
     expect(text).not.toContain('may still have been made');
     expect(text).not.toContain(OUTCOME_UNKNOWN_HINT);
     // A refused token runs nothing: the API's auth guard refuses it before the resolver.

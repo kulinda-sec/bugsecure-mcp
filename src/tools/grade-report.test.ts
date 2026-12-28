@@ -18,7 +18,7 @@ import {
 import { SAMPLE_ARGS } from '../../test/helpers/sample-args.js';
 import { connectTools, type Harness, textOf } from '../../test/helpers/tool-harness.js';
 import { BugSecureError } from '../errors.js';
-import { type AccessTokenProvider, createGraphQLClient } from '../graphql/client.js';
+import { type AccessTokenProvider, createGraphQLClient, RequestNotSentError } from '../graphql/client.js';
 import { mapGraphQLErrors } from '../graphql/errors.js';
 import { createLogger } from '../logger.js';
 import { GetGradeReviewStateDocument, GradeReportDocument } from '../graphql/generated.js';
@@ -432,6 +432,40 @@ describe('grade_report', () => {
     expect(textOf(result)).toContain('do not retry');
     // One write, and no read sent once the fresh token came too late.
     expect(sent.filter((o) => !LOOKUP_OPERATIONS.has(o))).toEqual(['GradeReport', 'GetGradeReviewState']);
+  });
+
+  // The user approved this grade; the first attempt could not send it (its access token came too
+  // late), so the approval is still unused, and an identical call finds it and writes at once.
+  it('says an identical call sends a grade that was not sent in time at once, without asking again', async () => {
+    let attempts = 0;
+    const { graphql, approvals } = api(() => {
+      attempts += 1;
+      if (attempts === 1) throw new RequestNotSentError(false);
+      return { adjudicateReport: certificate };
+    });
+    harness = await connectTools({ graphql, grantedScopes: [...GRADER], viewerId: 'triager-1' });
+
+    const first = await harness.call('grade_report', ARGS);
+
+    expect(first.isError).toBe(true);
+    const text = textOf(first);
+    expect(text).toContain('This attempt did not write this change');
+    expect(text).toContain('sends this change at once, without asking them again');
+    expect(text).toContain('ask the user whether they still want it before calling again');
+    expect(text).toContain('If another call may have used that approval');
+    expect(text).not.toContain('approved anew');
+    expect(harness.prompts).toHaveLength(1);
+
+    const second = await harness.call('grade_report', ARGS);
+
+    expect(second.structuredContent).toEqual({ outcome: 'CERTIFICATE_ISSUED', certificate });
+    // No second look: one approval, one prompt, and the grade written under that approval's key.
+    expect(harness.prompts).toHaveLength(1);
+    expect(approvals.created).toHaveLength(1);
+    const key = approvals.created[0]?.clientRequestId;
+    expect(
+      graphql.calls.filter((c) => c.operation === 'GradeReport').map((c) => c.variables.clientRequestId),
+    ).toEqual([key, key]);
   });
 
   it('reports a grade the grid does not pay, without reading it back', async () => {

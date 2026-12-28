@@ -218,7 +218,7 @@ describe('mark_notifications_read — the call’s deadline', () => {
     expect(result.isError).toBe(true);
     const text = textOf(result);
     expect(text).toContain('Marked n1 read, then n2 failed; the rest were not sent.');
-    expect(text).toContain('This change was not written');
+    expect(text).toContain('This attempt did not write this change');
     expect(text).not.toContain('Nothing was written');
     expect(text).not.toContain('may already have been made');
     expect(sent.filter((o) => o === 'MarkNotificationRead')).toHaveLength(1);

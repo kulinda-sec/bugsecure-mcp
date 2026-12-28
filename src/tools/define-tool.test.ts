@@ -30,6 +30,7 @@ import {
 } from './define-tool.js';
 import { ALL_TOOLS } from './index.js';
 import { POLL_ANSWER_MARGIN_MS } from './approval.js';
+import { NOT_SENT_HINT } from './shared/write-retry.js';
 import { ExpiringLru } from '../lru.js';
 import { mapGraphQLErrors } from '../graphql/errors.js';
 
@@ -183,7 +184,21 @@ describe('approvedWrite', () => {
     expect(refused).toBeInstanceOf(BugSecureError);
     expect((refused as BugSecureError).code).toBe('CALL_DEADLINE');
     expect((refused as BugSecureError).message).toContain('Part 2 of 2 was not sent');
+    // What remains is another payload, approved anew: the code's own hint holds.
+    expect((refused as BugSecureError).hint).toBeUndefined();
     expect(graphql.calls.map((c) => c.variables.clientRequestId)).toEqual([`${base}-0`]);
+  });
+
+  // Nothing of the call was sent: the approval is unused, and the same call would send it at once.
+  it('says a first part not started is sent at once by an identical call, under the approval given', async () => {
+    const graphql = fakeGraphQL({ AddReportComment: () => ({ addReportComment: { id: 'c1' } }) });
+    const tight = { deadlineAt: Date.now() + 2_000 + 500, writeTimeoutMs: 20_000 };
+    const write = approvedWrite([samplePart()], base, graphql, signal, tight);
+    const refused = await write.part.send().catch((e: unknown) => e);
+    expect((refused as BugSecureError).code).toBe('CALL_DEADLINE');
+    expect((refused as BugSecureError).message).toContain('Part 1 of 1 was not sent');
+    expect((refused as BugSecureError).hint).toBe(NOT_SENT_HINT);
+    expect(graphql.calls).toEqual([]);
   });
 
   it('gives a write attempt only what is left of the call, not the API client’s whole timeout', async () => {
