@@ -38,6 +38,7 @@
  */
 import { BugSecureError } from '../../errors.js';
 import {
+  deadlineOf,
   type GraphQLClient,
   type RequestOptions,
   RequestNotSentError,
@@ -52,9 +53,11 @@ export const IN_PROGRESS_DELAYS_MS: readonly number[] = [500, 1_500];
 /** The least time a resend (or another ask after IN_PROGRESS) needs before the answer is due. */
 export const MIN_RESEND_MS = 1_000;
 
-/** What is left before the answer is due; unbounded without `answerBy`. */
-const timeLeft = (answerBy: number | undefined): number =>
-  answerBy === undefined ? Number.POSITIVE_INFINITY : answerBy - Date.now();
+/** What is left before the answer is due; unbounded without a deadline (the client's rule, `deadlineOf`). */
+const timeLeft = (answerBy: number | undefined): number => {
+  const due = deadlineOf(answerBy);
+  return due === undefined ? Number.POSITIVE_INFINITY : due - Date.now();
+};
 
 /** What to do when a write's outcome is unknown. */
 export const OUTCOME_UNKNOWN_HINT =

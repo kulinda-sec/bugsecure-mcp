@@ -526,6 +526,21 @@ describe('resendingLostWrites', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  // An answerBy that is not a finite time is no deadline, here as in the API client.
+  it.each([
+    ['no end', Number.POSITIVE_INFINITY],
+    ['minus infinity', Number.NEGATIVE_INFINITY],
+    ['not a number', Number.NaN],
+  ])('resends a lost write as without a deadline when the answer is due at %s', async (_when, answerBy) => {
+    const write = idempotentWrite(() => ({ addReportComment: posted }), { drop: 1 });
+    const { graphql, resending } = client({ AddReportComment: write });
+    await expect(resending.request(AddReportCommentDocument, variables, { answerBy })).resolves.toEqual({
+      addReportComment: posted,
+    });
+    expect(write.writes()).toBe(1);
+    expect(graphql.calls).toHaveLength(2);
+  });
+
   it('does not resend once the call was cancelled, nor keep waiting', async () => {
     const controller = new AbortController();
     const cancelled = client({

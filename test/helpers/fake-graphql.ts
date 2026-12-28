@@ -51,7 +51,10 @@ export const fakeGraphQL = (handlers: Record<string, OperationHandler>): FakeGra
       }
       // Like the real client: a cancelled request is given up on with the caller's reason, and one
       // not answered by `answerBy` is a timeout (typed UPSTREAM_UNAVAILABLE, so a write is resent).
-      const { signal, answerBy } = options;
+      const { signal } = options;
+      // A deadline that is not a finite time is none, as for the real client.
+      const answerBy =
+        options.answerBy !== undefined && Number.isFinite(options.answerBy) ? options.answerBy : undefined;
       if (signal === undefined && answerBy === undefined) return answer;
       return new Promise<TResult>((resolve, reject) => {
         const abort = (): void => {

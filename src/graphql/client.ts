@@ -61,7 +61,8 @@ export interface RequestOptions {
    * not sent for this is a `RequestNotSentError`. One sent and not answered in
    * time is a timeout (`UPSTREAM_UNAVAILABLE`), as the client's own timeout
    * is, never a cancellation: such a write is resent once under its key when
-   * time allows (tools/shared/write-retry.ts).
+   * time allows (tools/shared/write-retry.ts). A value that is not a finite
+   * time (Infinity, -Infinity, NaN) sets no deadline (`deadlineOf`).
    */
   readonly answerBy?: number | undefined;
 }
@@ -96,13 +97,15 @@ const operationName = (query: string): string | undefined => {
 };
 
 /**
- * One request's timeout: the client's, shortened to what is left before `answerBy` (never under
- * 1 ms). An `answerBy` that is not a finite time bounds nothing, as for the wait for a token.
+ * The deadline an `answerBy` sets: a finite time. Anything else (Infinity, -Infinity, NaN) sets
+ * none, for every use of it here and in the resend of writes (tools/shared/write-retry.ts).
  */
+export const deadlineOf = (answerBy: number | undefined): number | undefined =>
+  answerBy !== undefined && Number.isFinite(answerBy) ? answerBy : undefined;
+
+/** One request's timeout: the client's, shortened to what is left before the deadline (never under 1 ms). */
 const timeoutFor = (timeoutMs: number, answerBy: number | undefined): number =>
-  answerBy === undefined || !Number.isFinite(answerBy)
-    ? timeoutMs
-    : Math.max(1, Math.min(timeoutMs, answerBy - Date.now()));
+  answerBy === undefined ? timeoutMs : Math.max(1, Math.min(timeoutMs, answerBy - Date.now()));
 
 /**
  * A request the client did not send: its answer was due first (its access token came too late, or
@@ -163,8 +166,8 @@ export const createGraphQLClient = (options: GraphQLClientOptions): GraphQLClien
         throw new RequestNotSentError(tokenRefused, error);
       throw error;
     });
-    // No deadline, or one further off than a timer can wait for (or not a number): nothing to bound.
-    if (answerBy === undefined || !(answerBy - Date.now() <= MAX_TIMER_MS)) return token;
+    // No deadline, or one further off than a timer can wait for: nothing to bound.
+    if (answerBy === undefined || answerBy - Date.now() > MAX_TIMER_MS) return token;
     token.catch(() => undefined); // a rejection after this request stopped waiting is not reported
     let timer: ReturnType<typeof setTimeout> | undefined;
     const due = new Promise<never>((_resolve, reject) => {
@@ -206,8 +209,7 @@ export const createGraphQLClient = (options: GraphQLClientOptions): GraphQLClien
     };
     // Built: the answer may have fallen due meanwhile. Checked last, with nothing awaited between
     // this check and the request, and outside the mapping of network errors below.
-    if (answerBy !== undefined && Number.isFinite(answerBy) && Date.now() >= answerBy)
-      throw new RequestNotSentError(tokenRefused);
+    if (answerBy !== undefined && Date.now() >= answerBy) throw new RequestNotSentError(tokenRefused);
     try {
       return await fetchFn(options.url, init);
     } catch (error) {
@@ -289,18 +291,23 @@ export const createGraphQLClient = (options: GraphQLClientOptions): GraphQLClien
     ): Promise<TResult> {
       const query = document.toString();
       const op = operationName(query) ?? 'anonymous';
+      // The deadline, read once by one rule for the token waits, the last check and the timeout.
+      const bounded: RequestOptions = {
+        signal: requestOptions.signal,
+        answerBy: deadlineOf(requestOptions.answerBy),
+      };
 
       // A rejected token is invalidated and the request retried ONCE with a
       // fresh one (stdio: refreshed; hosted: re-exchanged). The API refuses a
       // token in its auth guard, before the resolver runs, so retrying one of
       // the single-operation documents the tools send does not repeat a write.
-      let token = await accessToken(requestOptions, false);
-      let data = await attempt(query, variables, token, op, requestOptions, false);
+      let token = await accessToken(bounded, false);
+      let data = await attempt(query, variables, token, op, bounded, false);
       if (data === REJECTED) {
         options.tokens.invalidate(token);
         logger.info('access token rejected; retrying once with a fresh one', { op });
-        token = await accessToken(requestOptions, true);
-        data = await attempt(query, variables, token, op, requestOptions, true);
+        token = await accessToken(bounded, true);
+        data = await attempt(query, variables, token, op, bounded, true);
       }
       if (data === REJECTED) {
         options.tokens.invalidate(token);

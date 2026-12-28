@@ -573,6 +573,8 @@ describe('GraphQL client', () => {
     ['no end', Number.POSITIVE_INFINITY],
     ['thirty days away', 30 * 24 * 60 * 60 * 1_000],
     ['at a time that is not a number', Number.NaN],
+    // Not a finite time either: no deadline, as for the others (it used to read as long past).
+    ['at minus infinity', Number.NEGATIVE_INFINITY],
   ])('waits for an access token as usual when the answer is due %s', async (_when, ahead) => {
     const warnings: string[] = [];
     const onWarning = (warning: Error): void => {
