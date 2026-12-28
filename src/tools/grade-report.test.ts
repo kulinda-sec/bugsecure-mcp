@@ -19,11 +19,14 @@ import { mapGraphQLErrors } from '../graphql/errors.js';
 import { GetGradeReviewStateDocument, GradeReportDocument } from '../graphql/generated.js';
 
 const ARGS = SAMPLE_ARGS.grade_report ?? {};
+/** A Critical on a node whose published baseline is Critical (priority 1): no deviation to justify. */
 const CRITICAL = {
   ...ARGS,
+  vrtNodeId: 'server_side_injection.remote_code_execution_rce',
   severity: 'CRITICAL',
-  cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H',
-  cvssScore: 10,
+  cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H',
+  cvssScore: 9.8,
+  reasoning: 'Any visitor runs commands on the server through the unauthenticated template preview endpoint.',
 };
 /** grade:write, plus profile:read for the staff check and triage:read for the report lookup. */
 const GRADER = ['grade:write', 'profile:read', 'triage:read'] as const;

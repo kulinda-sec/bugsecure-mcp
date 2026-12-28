@@ -40,7 +40,7 @@ export const SAMPLE_ARGS: Record<string, Record<string, unknown>> = {
   assign_report: { reportId: 'r1' },
   grade_report: {
     reportId: 'r1',
-    vrtNodeId: 'cross_site_scripting_xss.stored.non_privileged_user_to_anyone',
+    vrtNodeId: 'cross_site_scripting_xss.stored.non_admin_to_anyone',
     severity: 'HIGH',
     cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:N',
     cvssScore: 8.1,
