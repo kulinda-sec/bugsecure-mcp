@@ -110,6 +110,7 @@ export type CurrencyCode =
 
 export type FileAccess =
   | 'DOWNLOAD'
+  | 'MISSING'
   | 'PENDING'
   | 'REFUSED'
   | 'VIEW';
@@ -204,6 +205,7 @@ export type SaveDisclosureInput = {
 export type ScanStatus =
   | 'CLEAN'
   | 'INFECTED'
+  | 'MISSING'
   | 'PENDING'
   | 'SCANNING'
   | 'UNSCANNABLE';
