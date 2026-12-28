@@ -543,10 +543,12 @@ describe('GraphQL client', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  // A timer cannot wait past 2^31-1 ms: Node would fire it at once (TimeoutOverflowWarning).
+  // A timer cannot wait past 2^31-1 ms: Node would fire it at once (TimeoutOverflowWarning). A deadline
+  // that is not a number bounds nothing either (AbortSignal.timeout would throw on it).
   it.each([
     ['no end', Number.POSITIVE_INFINITY],
     ['thirty days away', 30 * 24 * 60 * 60 * 1_000],
+    ['at a time that is not a number', Number.NaN],
   ])('waits for an access token as usual when the answer is due %s', async (_when, ahead) => {
     const warnings: string[] = [];
     const onWarning = (warning: Error): void => {

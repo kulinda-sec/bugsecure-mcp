@@ -93,9 +93,14 @@ const operationName = (query: string): string | undefined => {
   return /\b(?:query|mutation)\s+([_A-Za-z][_0-9A-Za-z]*)/.exec(query)?.[1];
 };
 
-/** One request's timeout: the client's, shortened to what is left before `answerBy` (never under 1 ms). */
+/**
+ * One request's timeout: the client's, shortened to what is left before `answerBy` (never under
+ * 1 ms). An `answerBy` that is not a finite time bounds nothing, as for the wait for a token.
+ */
 const timeoutFor = (timeoutMs: number, answerBy: number | undefined): number =>
-  answerBy === undefined ? timeoutMs : Math.max(1, Math.min(timeoutMs, answerBy - Date.now()));
+  answerBy === undefined || !Number.isFinite(answerBy)
+    ? timeoutMs
+    : Math.max(1, Math.min(timeoutMs, answerBy - Date.now()));
 
 /**
  * A request the client did not send: its answer was due first (its access token came too late, or
