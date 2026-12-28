@@ -417,7 +417,10 @@ describe('resendingLostWrites', () => {
       .catch((e: unknown) => e);
     expect((error as BugSecureError).code).toBe('UPSTREAM_UNAVAILABLE');
     expect((error as BugSecureError).hint).toBe(OUTCOME_UNKNOWN_HINT);
-    expect((error as BugSecureError).message).toContain('The resend failed: ');
+    // The detail is the answer the resend got (still running), not the first request's.
+    expect((error as BugSecureError).message).toContain(
+      'The resend failed: BugSecure is still processing this same approved change',
+    );
     expect((error as BugSecureError).message).toContain(
       'one resend with the same idempotency key got no confirmation',
     );
