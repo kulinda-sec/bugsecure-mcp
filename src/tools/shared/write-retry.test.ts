@@ -357,8 +357,9 @@ describe('resendingLostWrites', () => {
     ['a fresh access token after the API refused the first one', (call: number) => call === 2, 1],
   ])('says nothing was written when %s came too late to send the write', async (_when, late, sent) => {
     const fetch = vi.fn(() => Promise.resolve(new Response('', { status: 401 })));
+    // Time enough for a token at hand and the 401 even on a loaded machine; the late token takes 1.5 s.
     const error: unknown = await apiClient(lateTokens(late), fetch)
-      .request(AddReportCommentDocument, variables, { answerBy: Date.now() + 50 })
+      .request(AddReportCommentDocument, variables, { answerBy: Date.now() + 500 })
       .catch((e: unknown) => e);
     expect(error).toBeInstanceOf(BugSecureError);
     expect((error as BugSecureError).code).toBe('CALL_DEADLINE');
