@@ -25,7 +25,8 @@ query GetReportRef($id: ID!) {
 }
 
 # A report's reporter and the grade in force on it (reports:read): an appeal is
-# raised only against the grade in force on one of the caller's own reports.
+# raised only against the grade in force on one of the caller's own reports, and
+# not while that grade, an organisation's Critical, awaits BugSecure's review.
 query GetAppealTarget($reportId: ID!) {
   report(id: $reportId) {
     id
@@ -35,5 +36,6 @@ query GetAppealTarget($reportId: ID!) {
   }
   reportAdjudication(reportId: $reportId) {
     id
+    awaitingCriticalReview
   }
 }

@@ -24,7 +24,8 @@ export const raiseAppeal = defineTool({
     'grader); the organisation sees the grounds. An appeal cannot be withdrawn from here, and the number ' +
     'of appeals per report is limited, so only call this when the user explicitly asked to appeal; they ' +
     'read and approve the exact grounds on BugSecure first, next to the grade contested. Get the grade’s ' +
-    'id from get_report (adjudication.id). Appeals must be raised before the appeal window closes.',
+    'id from get_report (adjudication.id). Appeals must be raised before the appeal window closes, and ' +
+    'not while a Critical grade awaits BugSecure’s review.',
   requiredScopes: ['reports:write'],
   // Safety lookup: the report must be the caller's own and the grade the one in force on it.
   optionalScopes: ['reports:read'],
@@ -71,6 +72,13 @@ export const raiseAppeal = defineTool({
         throw new BugSecureError(
           'INVALID_INPUT',
           'Nothing was sent: that grade is not the one in force on this report. Read the report again with get_report and use its adjudication.id.',
+        );
+      }
+      // BugSecure refuses the appeal until its review of the Critical is over: not asked for in vain.
+      if (target.reportAdjudication.awaitingCriticalReview) {
+        throw new BugSecureError(
+          'CONFLICT',
+          'Nothing was sent: this Critical grade awaits BugSecure’s review, and it can be appealed only once the review is over (get_report shows adjudication.awaitingCriticalReview).',
         );
       }
     }

@@ -145,7 +145,12 @@ export const withoutLookups = (calls: readonly RecordedCall[]): RecordedCall[] =
  * Spread into `fakeGraphQL({...lookups(), ...})` and override what a test needs.
  */
 export const lookups = (
-  overrides: { roles?: readonly string[]; reporterId?: string; adjudicationId?: string } = {},
+  overrides: {
+    roles?: readonly string[];
+    reporterId?: string;
+    adjudicationId?: string;
+    awaitingCriticalReview?: boolean;
+  } = {},
 ): Record<string, OperationHandler> => ({
   GetViewerRoles: () => ({ me: { id: 'triager-1', roles: overrides.roles ?? ['COMPANY_ADMIN'] } }),
   GetReportRef: (v) => ({
@@ -153,7 +158,10 @@ export const lookups = (
   }),
   GetAppealTarget: (v) => ({
     report: { id: v.reportId, reporter: { id: overrides.reporterId ?? 'researcher-1' } },
-    reportAdjudication: { id: overrides.adjudicationId ?? 'a1' },
+    reportAdjudication: {
+      id: overrides.adjudicationId ?? 'a1',
+      awaitingCriticalReview: overrides.awaitingCriticalReview ?? false,
+    },
   }),
   GetReportDisclosure: () => ({
     reportDisclosureDraft: {

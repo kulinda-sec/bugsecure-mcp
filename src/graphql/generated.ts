@@ -539,7 +539,7 @@ export type GetAppealTargetQueryVariables = Exact<{
 }>;
 
 
-export type GetAppealTargetQuery = { readonly report: { readonly id: string, readonly reporter: { readonly id: string } } | null, readonly reportAdjudication: { readonly id: string } | null };
+export type GetAppealTargetQuery = { readonly report: { readonly id: string, readonly reporter: { readonly id: string } } | null, readonly reportAdjudication: { readonly id: string, readonly awaitingCriticalReview: boolean } | null };
 
 export type MarkNotificationReadMutationVariables = Exact<{
   id: string | number;
@@ -1752,6 +1752,7 @@ export const GetAppealTargetDocument = new TypedDocumentString(`
   }
   reportAdjudication(reportId: $reportId) {
     id
+    awaitingCriticalReview
   }
 }
     `) as unknown as TypedDocumentString<GetAppealTargetQuery, GetAppealTargetQueryVariables>;
