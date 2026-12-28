@@ -92,9 +92,11 @@ export interface ToolContext {
   /**
    * When the call's API answers are due (absolute, ms): its deadline less the time kept to send the
    * result. The approved write is bounded by it, and the approval's wait leaves time for that write
-   * only: pass it with `signal` to a read made after the write (`{ signal, answerBy }`).
+   * only: pass it with `signal` to a read made after the write (`{ signal, answerBy }`). The framework
+   * always sets it; it is optional so that a context built by hand (a test double) needs none, and a
+   * request without it is bounded by the API client's own timeout.
    */
-  readonly answerBy: number;
+  readonly answerBy?: number;
   readonly logger: Logger;
   /** Scopes on this session's token (always includes the tool's `requiredScopes`). */
   readonly granted: ReadonlySet<Scope>;

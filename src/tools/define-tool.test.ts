@@ -23,6 +23,7 @@ import {
   requestDeadline,
   selectTools,
   SessionMemo,
+  type ToolContext,
   type ToolDefinition,
   ToolDefinitionError,
   type WritePayload,
@@ -305,6 +306,20 @@ describe('invokeTool', () => {
     await run(tool, { ...options, deadlineAt });
     await run(tool, { ...options, deadlineAt, answerMarginMs: 300 });
     expect(seen).toEqual([1_000_000 - POLL_ANSWER_MARGIN_MS, 999_700]);
+  });
+
+  // ToolContext is exported: a context built by hand, as a test double is, compiles without the
+  // deadline the framework always sets (the typecheck holds this test as much as the assertion).
+  it('accepts a context built by hand without a deadline', () => {
+    const context: ToolContext = {
+      graphql: fakeGraphQL({}),
+      signal: new AbortController().signal,
+      logger: silentLogger,
+      granted: new Set<Scope>(['programs:read']),
+      viewerId: undefined,
+      memo: new SessionMemo(),
+    };
+    expect(context.answerBy).toBeUndefined();
   });
 
   it('fails closed when a tool breaks its own output schema', async () => {

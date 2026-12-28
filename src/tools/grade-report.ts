@@ -185,7 +185,8 @@ export const gradeReport = defineTool({
       ],
     };
   },
-  async handler(input, { approved, graphql, signal, answerBy, logger }) {
+  async handler(input, context) {
+    const { approved, signal, logger } = context;
     const { adjudicateReport: c } = await approved.part.send({ signal });
     // Through this tool the grader is always the organization. Its CRITICAL grade issues no certificate
     // either because it waits on BugSecure's review (a bug bounty programme) or because nothing pays and
@@ -194,8 +195,7 @@ export const gradeReport = defineTool({
     const outcome: (typeof OUTCOMES)[number] =
       c !== null
         ? 'CERTIFICATE_ISSUED'
-        : input.severity === 'CRITICAL' &&
-            (await awaitsCriticalReview({ graphql, signal, answerBy, logger }, input.reportId))
+        : input.severity === 'CRITICAL' && (await awaitsCriticalReview(context, input.reportId))
           ? 'AWAITING_CRITICAL_REVIEW'
           : 'NO_REWARD_PAYABLE';
     logger.info('report graded', { reportId: input.reportId, severity: input.severity, outcome });
