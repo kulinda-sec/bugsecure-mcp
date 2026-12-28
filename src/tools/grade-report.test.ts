@@ -204,6 +204,42 @@ describe('grade_report', () => {
     }
   });
 
+  // The client trusts the API's schema for the shape of an answer; this one decides what is owed.
+  it.each([
+    ['no grade field at all', {}],
+    ['a grade without its fields', { reportAdjudication: {} }],
+    ['a null flag', { reportAdjudication: { awaitingCriticalReview: null, criticalReview: null } }],
+    [
+      'a flag that is a string',
+      { reportAdjudication: { awaitingCriticalReview: 'false', criticalReview: null } },
+    ],
+    ['no review field', { reportAdjudication: { awaitingCriticalReview: false } }],
+    [
+      'a review that is a string',
+      { reportAdjudication: { awaitingCriticalReview: false, criticalReview: 'CONFIRMED' } },
+    ],
+    [
+      'a review outcome it does not know',
+      { reportAdjudication: { awaitingCriticalReview: false, criticalReview: { outcome: 'WITHDRAWN' } } },
+    ],
+    [
+      'a review recorded on a grade said to await one',
+      { reportAdjudication: { awaitingCriticalReview: true, criticalReview: { outcome: 'CONFIRMED' } } },
+    ],
+  ])('says the grade WAS recorded, guessing nothing, when the read-back has %s', async (_shape, data) => {
+    const { graphql } = api(() => ({ adjudicateReport: null }), { GetGradeReviewState: () => data });
+    harness = await connectTools({ graphql, grantedScopes: [...GRADER], viewerId: 'triager-1' });
+
+    const result = await harness.call('grade_report', CRITICAL);
+
+    expect(result.isError).toBe(true);
+    const text = textOf(result);
+    expect(text).toContain('The grade WAS recorded and issued no certificate, but BugSecure did not say');
+    expect(text).toContain('get_org_report');
+    expect(text).toContain('do not retry');
+    expect(withoutLookups(graphql.calls).filter((c) => c.operation === 'GradeReport')).toHaveLength(1);
+  });
+
   it('reads the grade back within the call’s deadline, saying it WAS recorded when the read runs out', async () => {
     // The approval's wait leaves time for the write and the answer only: the read after the write
     // shares it. Here the API answers the read after the client would have given up on the call.

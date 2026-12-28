@@ -3,13 +3,13 @@ import * as z from 'zod';
 import { BugSecureError } from '../errors.js';
 import type { AdjudicationSide } from '../graphql/generated.js';
 import {
-  type GetGradeReviewStateQuery,
   GetGradeReviewStateDocument,
   type GetReportRefQuery,
   GetReportRefDocument,
   GetViewerRolesDocument,
   GradeReportDocument,
 } from '../graphql/generated.js';
+import { REVIEW_OUTCOMES } from './shared/adjudication.js';
 import { CERTIFICATE_STATUSES } from './shared/certificate.js';
 import { code, id, idInput, ifShaped, timestamp, userText } from './shared/common.js';
 import { SEVERITIES } from './shared/report.js';
@@ -37,6 +37,22 @@ const readRef =
     context.graphql.request(GetReportRefDocument, { id: reportId }, { signal: context.signal });
 
 /**
+ * The read-back, as the API's schema serves it. The client trusts the schema for the shape of an
+ * answer; this one decides what the tool says is owed, so any other shape (a flag that is not a
+ * boolean, a review that is not one, a review recorded on a grade said to still await one) is
+ * treated as unread, never as an answer.
+ */
+const ReviewStateSchema = z.object({
+  reportAdjudication: z
+    .object({
+      awaitingCriticalReview: z.boolean(),
+      criticalReview: z.object({ outcome: z.enum(REVIEW_OUTCOMES) }).nullable(),
+    })
+    .refine((grade) => !(grade.awaitingCriticalReview && grade.criticalReview !== null))
+    .nullable(),
+});
+
+/**
  * Whether the organisation's CRITICAL grade just recorded waits on BugSecure's review, as the API
  * says: on a bug bounty programme it does, on a vulnerability disclosure programme it is final at
  * once. Read from the grade in force, which every API version serves (not from the programme's
@@ -60,18 +76,24 @@ const awaitsCriticalReview = async (
         cause,
       },
     );
-  let grade: GetGradeReviewStateQuery['reportAdjudication'];
+  let answer: unknown;
   try {
-    ({ reportAdjudication: grade } = await context.graphql.request(
+    answer = await context.graphql.request(
       GetGradeReviewStateDocument,
       { reportId },
       { signal: context.signal, answerBy: context.answerBy },
-    ));
+    );
   } catch (error) {
     if (context.signal.aborted) throw error;
     context.logger.warn('graded, but whether the grade awaits review could not be read', { reportId });
     throw unread(error);
   }
+  const state = ReviewStateSchema.safeParse(answer);
+  if (!state.success) {
+    context.logger.warn('graded, but the review state read back has an unexpected shape', { reportId });
+    throw unread();
+  }
+  const grade = state.data.reportAdjudication;
   if (grade === null) {
     context.logger.warn('graded, but no grade is in force on the report', { reportId });
     throw unread();
