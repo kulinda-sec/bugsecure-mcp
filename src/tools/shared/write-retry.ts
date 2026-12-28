@@ -125,18 +125,31 @@ const notSent = (cause: unknown): BugSecureError =>
   );
 
 /**
- * What became of the one resend: none was made (no time), one was answered without confirming
- * the change, or one was refused for its access token (running nothing) and not sent again in time.
+ * What became of the one resend: none was made (no time), none could be sent (no access token could
+ * be had), one was answered without confirming the change, or one was refused for its access token
+ * (running nothing) and could not be sent again.
  */
-type Resend = 'none' | 'unconfirmed' | 'token-refused';
+type Resend = 'none' | 'no-token' | 'unconfirmed' | 'token-refused';
 
 const RESEND: Readonly<Record<Resend, string>> = {
   none: 'this call had no time left to resend it with the same idempotency key',
+  'no-token': 'its resend with the same idempotency key could not be sent, as no access token could be had',
   unconfirmed: 'one resend with the same idempotency key got no confirmation either',
   'token-refused':
-    'one resend with the same idempotency key was refused for its access token, and this call had no ' +
-    'time left to send it again',
+    'one resend with the same idempotency key was refused for its access token, and could not be sent again',
 };
+
+/**
+ * The failure a write ends in when no access token could be had for it: the provider's own failure
+ * (code, hint), said as this attempt's, which sent nothing, not as an answer that was lost.
+ */
+const noToken = (error: RequestNotSentError): BugSecureError =>
+  new BugSecureError(error.code, `This attempt did not write this change: ${error.message}`, {
+    requiredScopes: error.requiredScopes,
+    scopeMatch: error.scopeMatch,
+    ...(error.hint === undefined ? {} : { hint: error.hint }),
+    cause: error,
+  });
 
 /** The failure a write ends in when its request did not confirm it, and the resend did not either or could not be made. */
 const outcomeUnknown = (cause: unknown, resend: Resend): BugSecureError => {
@@ -174,7 +187,8 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
       try {
         return await graphql.request(document, variables, requestOptions);
       } catch (error) {
-        if (error instanceof RequestNotSentError && !signal?.aborted) throw notSent(error);
+        if (error instanceof RequestNotSentError && !signal?.aborted)
+          throw error.reason === 'due' ? notSent(error) : noToken(error);
         if (!isLost(error) || signal?.aborted) throw error;
         first = error;
         if (timeLeft(requestOptions.answerBy) < MIN_RESEND_MS) {
@@ -196,7 +210,14 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
           // Not sent in time: the outcome is the one of what was sent before (a resend counts if it
           // was answered "still running", or went out and was refused for its access token).
           if (error instanceof RequestNotSentError) {
-            const resend = attempt > 0 ? 'unconfirmed' : error.tokenRefused ? 'token-refused' : 'none';
+            const resend: Resend =
+              attempt > 0
+                ? 'unconfirmed'
+                : error.tokenRefused
+                  ? 'token-refused'
+                  : error.reason === 'no-token'
+                    ? 'no-token'
+                    : 'none';
             throw outcomeUnknown(answered, resend);
           }
           const code = error instanceof BugSecureError ? error.code : undefined;

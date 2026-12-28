@@ -104,22 +104,36 @@ const timeoutFor = (timeoutMs: number, answerBy: number | undefined): number =>
 
 /**
  * A request the client did not send: its answer was due first (its access token came too late, or
- * the fresh one after the API refused the first). A timeout, as the client's own, for a caller that
- * reads only the code; a write's caller can tell from it that the API ran nothing for this request
- * (tools/shared/write-retry.ts): a refused token is refused before anything runs.
+ * the fresh one after the API refused the first), or no access token could be had at all (the token
+ * provider failed: its own code, message and hint are kept). For a caller that reads only the code,
+ * it is the timeout or the provider's failure it always was; a write's caller can tell from it that
+ * the API ran nothing for this request (tools/shared/write-retry.ts): a refused token is refused
+ * before anything runs.
  */
 export class RequestNotSentError extends BugSecureError {
   /** Whether it was sent once, and refused for its access token, before it could not be sent again. */
   readonly tokenRefused: boolean;
+  /** `due`: its answer was due before it could be sent; `no-token`: the token provider failed. */
+  readonly reason: 'due' | 'no-token';
 
-  constructor(tokenRefused: boolean) {
+  constructor(tokenRefused: boolean, providerFailure?: BugSecureError) {
     super(
-      'UPSTREAM_UNAVAILABLE',
-      tokenRefused
-        ? 'The BugSecure API timed out: the answer was due before the request, refused for its access token, could be sent again.'
-        : 'The BugSecure API timed out: the answer was due before the request could be sent.',
+      providerFailure?.code ?? 'UPSTREAM_UNAVAILABLE',
+      providerFailure?.message ??
+        (tokenRefused
+          ? 'The BugSecure API timed out: the answer was due before the request, refused for its access token, could be sent again.'
+          : 'The BugSecure API timed out: the answer was due before the request could be sent.'),
+      providerFailure === undefined
+        ? {}
+        : {
+            requiredScopes: providerFailure.requiredScopes,
+            scopeMatch: providerFailure.scopeMatch,
+            ...(providerFailure.hint === undefined ? {} : { hint: providerFailure.hint }),
+            cause: providerFailure,
+          },
     );
     this.tokenRefused = tokenRefused;
+    this.reason = providerFailure === undefined ? 'due' : 'no-token';
   }
 }
 
@@ -141,7 +155,12 @@ export const createGraphQLClient = (options: GraphQLClientOptions): GraphQLClien
    */
   const accessToken = async (requestOptions: RequestOptions, tokenRefused: boolean): Promise<string> => {
     const { signal, answerBy } = requestOptions;
-    const token = options.tokens.getAccessToken(signal);
+    // A provider that cannot get a token fails before any request: said as a request not sent.
+    const token = options.tokens.getAccessToken(signal).catch((error: unknown) => {
+      if (error instanceof BugSecureError && !signal?.aborted)
+        throw new RequestNotSentError(tokenRefused, error);
+      throw error;
+    });
     // No deadline, or one further off than a timer can wait for (or not a number): nothing to bound.
     if (answerBy === undefined || !(answerBy - Date.now() <= MAX_TIMER_MS)) return token;
     token.catch(() => undefined); // a rejection after this request stopped waiting is not reported

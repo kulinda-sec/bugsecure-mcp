@@ -169,6 +169,30 @@ describe('GraphQL client', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  it('marks a token provider’s failure as a request not sent, keeping its code, message and hint', async () => {
+    const failure = new BugSecureError('UPSTREAM_UNAVAILABLE', 'Could not obtain BugSecure API access.', {
+      hint: 'Retry later.',
+    });
+    const provider: AccessTokenProvider & { invalidated: string[] } = {
+      invalidated: [],
+      getAccessToken: () => Promise.reject(failure),
+      invalidate: () => undefined,
+    };
+    const fetch = vi.fn(() => Promise.resolve(jsonResponse({ data: { programs: [] } })));
+    const error: unknown = await client(fetch, provider)
+      .request(SearchProgramsDocument, vars)
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RequestNotSentError);
+    expect(error).toMatchObject({
+      code: 'UPSTREAM_UNAVAILABLE',
+      message: 'Could not obtain BugSecure API access.',
+      hint: 'Retry later.',
+      reason: 'no-token',
+      tokenRefused: false,
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it.each([
     'FORBIDDEN',
     'INSUFFICIENT_SCOPE',

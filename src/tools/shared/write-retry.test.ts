@@ -372,6 +372,78 @@ describe('resendingLostWrites', () => {
     expect(fetch).toHaveBeenCalledTimes(sent);
   });
 
+  // Both token providers fail with UPSTREAM_UNAVAILABLE before any request when they cannot get a
+  // token (the refresh or the exchange failed): that is not an answer that was lost.
+  const failingTokens = (fails: (call: number) => boolean, late: (call: number) => boolean = () => false) => {
+    let calls = 0;
+    const provider: AccessTokenProvider & { calls: () => number } = {
+      calls: () => calls,
+      getAccessToken: () => {
+        calls += 1;
+        if (fails(calls))
+          return Promise.reject(
+            new BugSecureError('UPSTREAM_UNAVAILABLE', 'Could not refresh the BugSecure session.'),
+          );
+        return late(calls)
+          ? new Promise((resolve) =>
+              setTimeout(() => {
+                resolve('late');
+              }, 1_500),
+            )
+          : Promise.resolve('t1');
+      },
+      invalidate: () => undefined,
+    };
+    return provider;
+  };
+
+  it('says this attempt did not write the change when no access token could be had, sending nothing', async () => {
+    // The first token fails; a second one would come after the deadline.
+    const tokens = failingTokens(
+      (call) => call === 1,
+      (call) => call === 2,
+    );
+    const fetch = vi.fn(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ data: { addReportComment: posted } }), {
+          headers: { 'content-type': 'application/json' },
+        }),
+      ),
+    );
+    const error: unknown = await apiClient(tokens, fetch)
+      .request(AddReportCommentDocument, variables, { answerBy: Date.now() + MIN_RESEND_MS + 300 })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(BugSecureError);
+    expect((error as BugSecureError).code).toBe('UPSTREAM_UNAVAILABLE');
+    const text = describeError(error as BugSecureError, 'local');
+    expect(text).toContain(
+      'This attempt did not write this change: Could not refresh the BugSecure session.',
+    );
+    expect(text).not.toContain('may still have been made');
+    expect(text).not.toContain(OUTCOME_UNKNOWN_HINT);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(tokens.calls()).toBe(1);
+  });
+
+  it('keeps a lost write’s outcome unknown when no access token could be had for its resend', async () => {
+    const tokens = failingTokens((call) => call === 2);
+    const fetch = vi.fn(() => Promise.resolve(new Response('<html>bad gateway</html>', { status: 502 })));
+    const error: unknown = await apiClient(tokens, fetch)
+      .request(AddReportCommentDocument, variables, { answerBy: Date.now() + MIN_RESEND_MS + 300 })
+      .catch((e: unknown) => e);
+    expect((error as BugSecureError).code).toBe('UPSTREAM_UNAVAILABLE');
+    expect((error as BugSecureError).hint).toBe(OUTCOME_UNKNOWN_HINT);
+    expect((error as BugSecureError).message).toContain(
+      'The request failed: The BugSecure API returned an unreadable response (HTTP 502).',
+    );
+    expect((error as BugSecureError).message).toContain(
+      'its resend with the same idempotency key could not be sent',
+    );
+    expect((error as BugSecureError).message).not.toContain('no time left');
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(tokens.calls()).toBe(2);
+  });
+
   it('keeps a lost write’s outcome unknown when its resend could not be sent in time, without claiming a resend', async () => {
     const fetch = vi.fn(() => Promise.resolve(new Response('<html>bad gateway</html>', { status: 502 })));
     const error: unknown = await apiClient(
