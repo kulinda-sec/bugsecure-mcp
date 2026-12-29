@@ -50,7 +50,10 @@ interface Setup {
 }
 
 /** Answers the API with `api(authorization, body)` instead of success, when it returns a Response. */
-type ApiOverride = (authorization: string | null, body: string) => Response | undefined;
+type ApiOverride = (
+  authorization: string | null,
+  body: string,
+) => Response | undefined | Promise<Response | undefined>;
 
 const setup = (env: Record<string, string> = {}, api?: ApiOverride): Setup => {
   const config = hostedConfig(env);
@@ -64,7 +67,7 @@ const setup = (env: Record<string, string> = {}, api?: ApiOverride): Setup => {
     const authorization = new Headers(init?.headers).get('authorization');
     apiCalls.push({ authorization, body: typeof init?.body === 'string' ? init.body : '' });
     await Promise.resolve();
-    const override = api?.(authorization, typeof init?.body === 'string' ? init.body : '');
+    const override = await api?.(authorization, typeof init?.body === 'string' ? init.body : '');
     if (override) return override;
     const body = typeof init?.body === 'string' ? init.body : '';
     const { query, variables } = JSON.parse(body) as { query: string; variables?: Record<string, unknown> };
@@ -699,6 +702,38 @@ describe('MCP over the hosted endpoint', () => {
         const again = await post(current.app, rpc('tools/list'), { authorization: `Bearer ${inbound}` });
         expect(again.status).toBe(401);
       });
+
+      // A write the platform refused ran nothing, so its call did not write: when the token is refused
+      // while it is served (here by another request of the same connection), its answer is swapped
+      // for the 401 like any other that wrote nothing.
+      it.each([
+        ['FORBIDDEN', 'Not allowed.'],
+        ['BAD_USER_INPUT', 'The comment is too long.'],
+      ])(
+        'answers 401 to a write the platform refused (%s) while the token was refused',
+        async (code, said) => {
+          // The second connection, opened once the app is set up.
+          const peer: { client?: Client } = {};
+          current = setup({}, async (_auth, body) => {
+            if (body.includes('query SearchPrograms')) return unauthenticated();
+            if (!body.includes('mutation AddReportComment')) return undefined;
+            // Meanwhile another request of this connection has its token refused by the AS.
+            await peer.client?.callTool({ name: 'search_programs', arguments: {} }).catch(() => undefined);
+            return Response.json({ errors: [{ message: said, extensions: { code } }] });
+          });
+          current.as.tokenResponses = [exchanged('api-1'), { status: 400, body: { error: 'invalid_grant' } }];
+          const inbound = await signer.sign({ scope: 'reports:write programs:read' });
+          const client = await connect(current, inbound);
+          peer.client = await connect(current, inbound);
+          try {
+            await expect(client.callTool(comment)).rejects.toThrow(/invalid_token/);
+            expect(writesOf(current)).toHaveLength(1);
+          } finally {
+            await client.close();
+            await peer.client.close();
+          }
+        },
+      );
 
       it('answers 401 to a write refused for its token before it ran', async () => {
         current = setup({}, (_auth, body) =>

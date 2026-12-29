@@ -967,7 +967,7 @@ describe('asking for an approval within the call', () => {
         return inner.request(document, variables, options);
       },
     };
-    return { approvals, graphql, registered };
+    return { approvals, graphql, inner, registered };
   };
   const check = (graphql: GraphQLClient, deadlineAt: number) =>
     testGate({ answerMarginMs: 0 }).check(
@@ -1011,11 +1011,14 @@ describe('asking for an approval within the call', () => {
   });
 
   it('asks nothing when the answer is due before BugSecure could be asked about the change', async () => {
-    const { approvals, graphql } = api(false);
+    const { approvals, graphql, inner } = api(false);
     const error: unknown = await check(graphql, Date.now() - 1).catch((e: unknown) => e);
-    expect((error as BugSecureError).message).toMatch(
-      /^Nothing was sent, and the user was not asked to approve anything/,
+    expect((error as BugSecureError).message).toBe(
+      'Nothing was sent, and the user was not asked to approve anything: this call ran out of time before ' +
+        'BugSecure could be asked about this change.',
     );
+    // The lookup itself was held back, not only the registration after it.
+    expect(inner.calls.map((c) => c.operation)).toEqual([]);
     expect(approvals.created).toHaveLength(0);
   });
 });

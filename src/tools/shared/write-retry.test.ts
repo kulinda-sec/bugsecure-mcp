@@ -763,6 +763,67 @@ describe('resendingLostWrites', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  // The rule of "may have written": a write answered, or whose answer was lost; never one refused.
+  it.each([
+    [
+      'answered',
+      () =>
+        Promise.resolve(
+          new Response(JSON.stringify({ data: { addReportComment: posted } }), {
+            headers: { 'content-type': 'application/json' },
+          }),
+        ),
+      1,
+    ],
+    [
+      'whose answer was lost',
+      () => Promise.resolve(new Response('<html>bad gateway</html>', { status: 502 })),
+      1,
+    ],
+    [
+      'refused by the platform',
+      () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({ errors: [{ message: 'Not allowed.', extensions: { code: 'FORBIDDEN' } }] }),
+            {
+              headers: { 'content-type': 'application/json' },
+            },
+          ),
+        ),
+      0,
+    ],
+    [
+      'refused for its input',
+      () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({ errors: [{ message: 'Too long.', extensions: { code: 'BAD_USER_INPUT' } }] }),
+            { headers: { 'content-type': 'application/json' } },
+          ),
+        ),
+      0,
+    ],
+  ] as const)(
+    'tells the observer of a write %s that it may have been made (%#)',
+    async (_how, answer, told) => {
+      let calls = 0;
+      const resending = resendingLostWrites(
+        createGraphQLClient({
+          url: 'https://api.test/graphql',
+          tokens: tokenSequence(['ok']),
+          timeoutMs: 1_000,
+          fetch: vi.fn(answer),
+        }),
+        { logger: silentLogger, approved: true, onMayHaveWritten: () => (calls += 1) },
+      );
+      await resending
+        .request(AddReportCommentDocument, variables, { answerBy: Date.now() + 500 })
+        .catch(() => undefined);
+      expect(calls).toBe(told);
+    },
+  );
+
   // An embedder's observer that throws never changes what the write answers.
   it('answers a write as it went when the observer of a write that may have been made throws', async () => {
     const throwing = () => {
