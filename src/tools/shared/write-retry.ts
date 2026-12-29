@@ -206,12 +206,14 @@ const NOT_SENT_HOW: Readonly<Record<'no-token' | 'no-connection', readonly [stri
  * No access token could be had: the provider's own failure (code, guidance), not a lost answer.
  * No connection could be made: the API could not be reached, and nothing went out. After a request
  * refused for its access token (a 401: it went out, and nothing ran), it says so: it could not be
- * sent again, not that it was never sent.
+ * sent again, not that it was never sent. `refused`: whether any try of this write was refused so,
+ * as a later try that could not be sent does not undo what an earlier one met.
  */
 const notSent = (
   error: RequestNotSentError,
   approved: boolean,
   unsent: WriteRetryOptions['unsent'],
+  refused = error.tokenRefused,
 ): BugSecureError => {
   const lead = unsent?.lead ?? 'This attempt did not write this change';
   return error.reason === 'due'
@@ -225,7 +227,7 @@ const notSent = (
       )
     : new BugSecureError(
         error.code,
-        `${lead}: ${NOT_SENT_HOW[error.reason][error.tokenRefused ? 1 : 0]}${error.message}`,
+        `${lead}: ${NOT_SENT_HOW[error.reason][refused ? 1 : 0]}${error.message}`,
         {
           requiredScopes: error.requiredScopes,
           scopeMatch: error.scopeMatch,
@@ -307,6 +309,8 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
       // wait and the try: nothing went out, so a second try costs nothing, and only if that is not
       // sent either does the write end as not written by this attempt.
       let first: unknown;
+      // Whether a try went out and was refused for its access token: known for the whole write.
+      let refused = false;
       for (let tries = 0; ; tries += 1) {
         try {
           const result = await graphql.request(document, variables, requestOptions);
@@ -315,6 +319,7 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
         } catch (error) {
           if (signal?.aborted) throw error;
           if (error instanceof RequestNotSentError) {
+            refused ||= error.tokenRefused;
             if (
               tries === 0 &&
               mayPass(error) &&
@@ -324,7 +329,7 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
               await wait(NOT_SENT_RETRY_WAIT_MS, signal);
               continue;
             }
-            throw notSent(error, options.approved === true, options.unsent);
+            throw notSent(error, options.approved === true, options.unsent, refused);
           }
           if (!isLost(error)) throw error;
           // The answer was lost: the write may have been made, whatever the resend finds.

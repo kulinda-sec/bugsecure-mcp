@@ -744,6 +744,25 @@ describe('resendingLostWrites', () => {
     },
   );
 
+  // What is known is carried across the tries: a request that went out once and was refused for its
+  // token is said to have been, whatever the second try then met.
+  it('remembers a refused token across the second try', async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(new Response('', { status: 401 }));
+    const tokens = tokenSequence(['ok', 'UPSTREAM_UNAVAILABLE', 'UPSTREAM_UNAVAILABLE']);
+    const error: unknown = await apiClient(tokens, fetch)
+      .request(AddReportCommentDocument, variables, {
+        answerBy: Date.now() + NOT_SENT_RETRY_WAIT_MS + MIN_RESEND_MS + 300,
+      })
+      .catch((e: unknown) => e);
+    const text = describeError(error as BugSecureError, 'local');
+    expect(text).toContain(
+      'This attempt did not write this change: the BugSecure API refused its access token',
+    );
+    expect(text).not.toContain('so it was not sent');
+    expect(tokens.calls()).toBe(3);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps the outcome unknown after a reset connection, which proves nothing', async () => {
     const fetch = vi.fn(() => Promise.reject(networkFailure('ECONNRESET')));
     const error: unknown = await apiClient(tokenSequence(['ok']), fetch)
