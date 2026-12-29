@@ -2,12 +2,23 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { fakeGraphQL, idempotentWrite } from '../../../test/helpers/fake-graphql.js';
 import { BugSecureError, describeError, type ErrorCode } from '../../errors.js';
-import { type AccessTokenProvider, createGraphQLClient } from '../../graphql/client.js';
+import {
+  type AccessTokenProvider,
+  createGraphQLClient,
+  type GraphQLClient,
+  RequestNotSentError,
+} from '../../graphql/client.js';
 import { mapGraphQLErrors } from '../../graphql/errors.js';
 import { AddReportCommentDocument, GetReportRefDocument } from '../../graphql/generated.js';
 import { silentLogger } from '../../logger.js';
 import { withResponseNonce } from '../../untrusted.js';
-import { MIN_RESEND_MS, NOT_SENT_HINT, OUTCOME_UNKNOWN_HINT, resendingLostWrites } from './write-retry.js';
+import {
+  MIN_RESEND_MS,
+  NOT_SENT_HINT,
+  NOT_SENT_RETRY_WAIT_MS,
+  OUTCOME_UNKNOWN_HINT,
+  resendingLostWrites,
+} from './write-retry.js';
 
 const posted = { id: 'c9', reportId: 'r1', isInternal: false, createdAt: '2026-09-21T10:00:00.000Z' };
 const variables = {
@@ -436,7 +447,7 @@ describe('resendingLostWrites', () => {
       const fetch = answered();
       await expect(
         apiClient(tokens, fetch).request(AddReportCommentDocument, variables, {
-          answerBy: Date.now() + MIN_RESEND_MS + 300,
+          answerBy: Date.now() + NOT_SENT_RETRY_WAIT_MS + MIN_RESEND_MS + 300,
         }),
       ).resolves.toEqual({ addReportComment: posted });
       expect(fetch).toHaveBeenCalledTimes(1);
@@ -444,11 +455,91 @@ describe('resendingLostWrites', () => {
     },
   );
 
+  // The extra try waits a moment first, for what made the write fail to pass, and is made only when
+  // the try still has its time after the wait. On a controlled clock, for both causes it covers.
+  describe('the wait before the extra try', () => {
+    const causes = [
+      [
+        'no access token',
+        () =>
+          new RequestNotSentError(
+            false,
+            new BugSecureError('UPSTREAM_UNAVAILABLE', 'Could not refresh the BugSecure session.'),
+          ),
+      ],
+      [
+        'no connection',
+        () =>
+          new RequestNotSentError(
+            false,
+            new BugSecureError(
+              'UPSTREAM_UNAVAILABLE',
+              'The BugSecure API could not be reached: no connection to it could be made.',
+            ),
+            'no-connection',
+          ),
+      ],
+    ] as const;
+    const sentAt = (unsent: () => RequestNotSentError) => {
+      const times: number[] = [];
+      const inner: GraphQLClient = {
+        request: <TResult>() => {
+          times.push(Date.now());
+          return times.length === 1
+            ? Promise.reject(unsent())
+            : Promise.resolve({ addReportComment: posted } as TResult);
+        },
+      };
+      return { times, resending: resendingLostWrites(inner, { logger: silentLogger, approved: true }) };
+    };
+
+    it.each(causes)('waits a moment, then tries a write with %s once more', async (_cause, unsent) => {
+      vi.useFakeTimers();
+      try {
+        const { times, resending } = sentAt(unsent);
+        const pending = resending.request(AddReportCommentDocument, variables, {
+          answerBy: Date.now() + NOT_SENT_RETRY_WAIT_MS + MIN_RESEND_MS,
+        });
+        await vi.advanceTimersByTimeAsync(NOT_SENT_RETRY_WAIT_MS - 1);
+        expect(times).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(1);
+        await expect(pending).resolves.toEqual({ addReportComment: posted });
+        expect(times).toHaveLength(2);
+        expect((times[1] ?? 0) - (times[0] ?? 0)).toBe(NOT_SENT_RETRY_WAIT_MS);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each(causes)(
+      'sends nothing more for a write with %s when the wait and the try do not fit',
+      async (_cause, unsent) => {
+        vi.useFakeTimers();
+        try {
+          const { times, resending } = sentAt(unsent);
+          const error: unknown = await resending
+            .request(AddReportCommentDocument, variables, {
+              answerBy: Date.now() + NOT_SENT_RETRY_WAIT_MS + MIN_RESEND_MS - 1,
+            })
+            .catch((e: unknown) => e);
+          expect(describeError(error as BugSecureError, 'local')).toContain(
+            'This attempt did not write this change',
+          );
+          expect(times).toHaveLength(1);
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+  });
+
   it('says this attempt did not write the change when no access token could be had twice, sending nothing', async () => {
     const tokens = tokenSequence(['UPSTREAM_UNAVAILABLE', 'CREDENTIALS_BUSY']);
     const fetch = answered();
     const error: unknown = await apiClient(tokens, fetch)
-      .request(AddReportCommentDocument, variables, { answerBy: Date.now() + MIN_RESEND_MS + 300 })
+      .request(AddReportCommentDocument, variables, {
+        answerBy: Date.now() + NOT_SENT_RETRY_WAIT_MS + MIN_RESEND_MS + 300,
+      })
       .catch((e: unknown) => e);
     expect(error).toBeInstanceOf(BugSecureError);
     const text = describeError(error as BugSecureError, 'local');
@@ -517,7 +608,9 @@ describe('resendingLostWrites', () => {
   it('says this attempt did not write a change whose every connection was refused', async () => {
     const fetch = vi.fn(() => Promise.reject(networkFailure('ECONNREFUSED')));
     const error: unknown = await apiClient(tokenSequence(['ok']), fetch)
-      .request(AddReportCommentDocument, variables, { answerBy: Date.now() + MIN_RESEND_MS + 300 })
+      .request(AddReportCommentDocument, variables, {
+        answerBy: Date.now() + NOT_SENT_RETRY_WAIT_MS + MIN_RESEND_MS + 300,
+      })
       .catch((e: unknown) => e);
     const text = describeError(error as BugSecureError, 'local');
     expect(text).toContain('This attempt did not write this change: The BugSecure API could not be reached');
@@ -537,7 +630,7 @@ describe('resendingLostWrites', () => {
       );
     await expect(
       apiClient(tokenSequence(['ok']), fetch).request(AddReportCommentDocument, variables, {
-        answerBy: Date.now() + MIN_RESEND_MS + 300,
+        answerBy: Date.now() + NOT_SENT_RETRY_WAIT_MS + MIN_RESEND_MS + 300,
       }),
     ).resolves.toEqual({ addReportComment: posted });
     expect(fetch).toHaveBeenCalledTimes(2);

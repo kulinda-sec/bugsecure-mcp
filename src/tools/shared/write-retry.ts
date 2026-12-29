@@ -53,6 +53,15 @@ export const IN_PROGRESS_DELAYS_MS: readonly number[] = [500, 1_500];
 /** The least time a resend (or another ask after IN_PROGRESS) needs before the answer is due. */
 export const MIN_RESEND_MS = 1_000;
 
+/**
+ * How long a write the client did not send at all waits before its one extra try. What stops it
+ * (a token endpoint answering an error under load, a name that did not resolve, a server that
+ * refused connections while it restarted) often passes within a moment, and a try made at once
+ * mostly meets the same failure. Kept short, as the call's time also carries the write and its
+ * answer: the wait is made only when the try still has `MIN_RESEND_MS` after it.
+ */
+export const NOT_SENT_RETRY_WAIT_MS = 500;
+
 /** What is left before the answer is due; unbounded without a deadline (the client's rule, `deadlineOf`). */
 const timeLeft = (answerBy: number | undefined): number => {
   const due = deadlineOf(answerBy);
@@ -255,8 +264,9 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
       }
       const { signal } = requestOptions;
       // The first send. One the client did not send at all is tried once more, under the same key,
-      // when its cause may pass and time allows: nothing went out, so a second try costs nothing, and
-      // only if that is not sent either does the write end as not written by this attempt.
+      // after a moment (`NOT_SENT_RETRY_WAIT_MS`), when its cause may pass and time allows for the
+      // wait and the try: nothing went out, so a second try costs nothing, and only if that is not
+      // sent either does the write end as not written by this attempt.
       let first: unknown;
       for (let tries = 0; ; tries += 1) {
         try {
@@ -264,8 +274,13 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
         } catch (error) {
           if (signal?.aborted) throw error;
           if (error instanceof RequestNotSentError) {
-            if (tries === 0 && mayPass(error) && timeLeft(requestOptions.answerBy) >= MIN_RESEND_MS) {
-              options.logger.info('write not sent (no access token); trying once more, nothing went out');
+            if (
+              tries === 0 &&
+              mayPass(error) &&
+              timeLeft(requestOptions.answerBy) >= NOT_SENT_RETRY_WAIT_MS + MIN_RESEND_MS
+            ) {
+              options.logger.info('write not sent; trying once more after a moment, nothing went out');
+              await wait(NOT_SENT_RETRY_WAIT_MS, signal);
               continue;
             }
             throw notSent(error, options.approved === true);
