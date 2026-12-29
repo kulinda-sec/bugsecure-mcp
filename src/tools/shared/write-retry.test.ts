@@ -15,7 +15,7 @@ import {
 import { mapGraphQLErrors } from '../../graphql/errors.js';
 import { credentialsLockPath, withCredentialsLock } from '../../auth/stdio/session.js';
 import { AddReportCommentDocument, GetReportRefDocument } from '../../graphql/generated.js';
-import { silentLogger } from '../../logger.js';
+import { createLogger, silentLogger } from '../../logger.js';
 import { withResponseNonce } from '../../untrusted.js';
 import {
   ASK_AGAIN_HINT,
@@ -828,7 +828,39 @@ describe('resendingLostWrites', () => {
     },
   );
 
-  // An embedder's observer that throws never changes what the write answers.
+  // An embedder's observer that throws never changes what the write answers, and its failure is
+  // logged with what the embedder needs to find it: the error's name and message.
+  it('logs the name and message of an observer that throws, and answers as the write went', async () => {
+    const lines: string[] = [];
+    const logger = createLogger({ level: 'error', write: (line) => lines.push(line) });
+    const written = resendingLostWrites(
+      createGraphQLClient({
+        url: 'https://api.test/graphql',
+        tokens: tokenSequence(['ok']),
+        timeoutMs: 1_000,
+        fetch: answered(),
+      }),
+      {
+        logger,
+        approved: true,
+        onMayHaveWritten: () => {
+          throw new TypeError('cannot read properties of undefined (reading "add")');
+        },
+      },
+    );
+    await expect(written.request(AddReportCommentDocument, variables)).resolves.toEqual({
+      addReportComment: posted,
+    });
+    expect(lines.map((line) => JSON.parse(line) as Record<string, unknown>)).toEqual([
+      expect.objectContaining({
+        level: 'error',
+        msg: 'the observer of a write that may have been made failed',
+        errorName: 'TypeError',
+        errorMessage: 'cannot read properties of undefined (reading "add")',
+      }),
+    ]);
+  });
+
   it('answers a write as it went when the observer of a write that may have been made throws', async () => {
     const throwing = () => {
       throw new Error('observer broke');

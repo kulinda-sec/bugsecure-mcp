@@ -118,7 +118,8 @@ export interface WriteRetryOptions {
    * was lost (the outcome then stays unknown, whatever comes after). Never for a call from which
    * nothing left, nor for one whose requests BugSecure refused (for their token, or otherwise): it
    * ran nothing for those. The transport keeps the answer of such a call (hosted: never swapped for
-   * a 401 that would have it retried under a new approval).
+   * a 401 that would have it retried under a new approval). One that throws is logged (the error's
+   * name and message), and the write's answer stands.
    */
   readonly onMayHaveWritten?: (() => void) | undefined;
   /** What the writes are, for their answers (default `change`): see `WriteSubject`. */
@@ -365,12 +366,17 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
       }
       const { signal } = requestOptions;
       // An observer that throws never changes what the write answers: logged, and the answer stands.
+      // The observer is the embedder's own code, given nothing of the call, so its error's message is
+      // the embedder's own text: logged with its name (capped as every field is) for the embedder to
+      // find its bug. No stack: no error this logger writes carries one.
       const mayHaveWritten = (): void => {
         try {
           options.onMayHaveWritten?.();
         } catch (error) {
           options.logger.error('the observer of a write that may have been made failed', {
             errorName: error instanceof Error ? error.name : typeof error,
+            errorMessage:
+              error instanceof Error ? error.message : typeof error === 'string' ? error : undefined,
           });
         }
       };
