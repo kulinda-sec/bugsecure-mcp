@@ -36,7 +36,7 @@
  * answer was due) wrote nothing, and is reported as such, not as lost; a resend
  * it did not send leaves the first request's outcome unknown, as no resend does.
  */
-import { BugSecureError, type BugSecureErrorOptions } from '../../errors.js';
+import { BugSecureError, type BugSecureErrorOptions, type ErrorCode } from '../../errors.js';
 import {
   deadlineOf,
   type GraphQLClient,
@@ -154,6 +154,22 @@ const notSent = (error: RequestNotSentError, approved: boolean): BugSecureError 
       });
 
 /**
+ * The token providers' failures that may pass by themselves (src/auth/stdio/session.ts,
+ * src/auth/hosted/token-exchange.ts): the refresh or the exchange failed for a reason other than a
+ * refused grant (the token endpoint unreachable, or answering an error), and, locally, another
+ * process holding the credentials lock. Not: an expired or revoked session, not being signed in,
+ * no usable permission, a token of the wrong kind; the next try would fail the same way.
+ */
+export const PASSING_TOKEN_FAILURES: ReadonlySet<ErrorCode> = new Set<ErrorCode>([
+  'UPSTREAM_UNAVAILABLE',
+  'CREDENTIALS_BUSY',
+]);
+
+/** Whether a write the client did not send may get out on a second try: its cause may pass. */
+const mayPass = (error: RequestNotSentError): boolean =>
+  error.reason === 'no-token' && PASSING_TOKEN_FAILURES.has(error.code);
+
+/**
  * What became of the one resend: none was made (no time), none could be sent (no access token could
  * be had), one was answered without confirming the change, or one was refused for its access token
  * (running nothing) and could not be sent again.
@@ -200,20 +216,33 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
         return graphql.request(document, variables, requestOptions);
       }
       const { signal } = requestOptions;
+      // The first send. One the client did not send at all is tried once more, under the same key,
+      // when its cause may pass and time allows: nothing went out, so a second try costs nothing, and
+      // only if that is not sent either does the write end as not written by this attempt.
       let first: unknown;
-      try {
-        return await graphql.request(document, variables, requestOptions);
-      } catch (error) {
-        if (error instanceof RequestNotSentError && !signal?.aborted)
-          throw notSent(error, options.approved === true);
-        if (!isLost(error) || signal?.aborted) throw error;
-        first = error;
-        if (timeLeft(requestOptions.answerBy) < MIN_RESEND_MS) {
-          options.logger.info('write answer lost; no time left in this call for the resend');
-          throw outcomeUnknown(error, 'none');
+      for (let tries = 0; ; tries += 1) {
+        try {
+          return await graphql.request(document, variables, requestOptions);
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          if (error instanceof RequestNotSentError) {
+            if (tries === 0 && mayPass(error) && timeLeft(requestOptions.answerBy) >= MIN_RESEND_MS) {
+              options.logger.info('write not sent (no access token); trying once more, nothing went out');
+              continue;
+            }
+            throw notSent(error, options.approved === true);
+          }
+          if (!isLost(error)) throw error;
+          first = error;
+          break;
         }
-        options.logger.info('write answer lost; resending once with the same idempotency key');
       }
+      // A request left: from here on, a failure leaves the outcome unknown.
+      if (timeLeft(requestOptions.answerBy) < MIN_RESEND_MS) {
+        options.logger.info('write answer lost; no time left in this call for the resend');
+        throw outcomeUnknown(first, 'none');
+      }
+      options.logger.info('write answer lost; resending once with the same idempotency key');
       // The one resend. IN_PROGRESS means the API holds the key for a request still
       // running and ran nothing for this one, so asking again after a pause stays
       // within that single resend.

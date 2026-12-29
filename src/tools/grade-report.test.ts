@@ -587,14 +587,14 @@ describe('grade_report', () => {
     ).toEqual([key, key]);
   });
 
-  // The token provider cannot get a token for one operation, once, before any request leaves: what
-  // the API client then raises (the provider's code and message, marked as not sent).
-  const noTokenOnce = (inner: GraphQLClient, operation: string): GraphQLClient => {
-    let failed = false;
+  // The token provider cannot get a token for one operation, `times` times, before any request leaves:
+  // what the API client then raises (the provider's code and message, marked as not sent).
+  const noToken = (inner: GraphQLClient, operation: string, times = 1): GraphQLClient => {
+    let failed = 0;
     return {
       request: (document, variables, options) => {
-        if (!failed && operationNameOf(document) === operation) {
-          failed = true;
+        if (failed < times && operationNameOf(document) === operation) {
+          failed += 1;
           return Promise.reject(
             new RequestNotSentError(
               false,
@@ -612,10 +612,27 @@ describe('grade_report', () => {
 
   describe('when no access token could be had', () => {
     // As for a write that ran out of time: the approval is unused, and the same call sends it at once.
+    // A failure that may pass is tried once more at once: nothing was sent, so it costs nothing.
+    it('sends an approved grade whose first token failed on a second try, with one prompt', async () => {
+      const { graphql, approvals } = api(() => ({ adjudicateReport: certificate }));
+      harness = await connectTools({
+        graphql: noToken(graphql, 'GradeReport'),
+        grantedScopes: [...GRADER],
+        viewerId: 'triager-1',
+      });
+
+      const result = await harness.call('grade_report', ARGS);
+
+      expect(result.structuredContent).toEqual({ outcome: 'CERTIFICATE_ISSUED', certificate });
+      expect(harness.prompts).toHaveLength(1);
+      expect(approvals.created).toHaveLength(1);
+      expect(graphql.calls.filter((c) => c.operation === 'GradeReport')).toHaveLength(1);
+    });
+
     it('says what calling again does after an approved grade, as for one that ran out of time', async () => {
       const { graphql, approvals } = api(() => ({ adjudicateReport: certificate }));
       harness = await connectTools({
-        graphql: noTokenOnce(graphql, 'GradeReport'),
+        graphql: noToken(graphql, 'GradeReport', 2),
         grantedScopes: [...GRADER],
         viewerId: 'triager-1',
       });
@@ -643,7 +660,7 @@ describe('grade_report', () => {
     it('gives the registration of an approval the provider’s guidance alone', async () => {
       const { graphql, approvals } = api(() => ({ adjudicateReport: certificate }));
       harness = await connectTools({
-        graphql: noTokenOnce(graphql, 'CreateAgentApproval'),
+        graphql: noToken(graphql, 'CreateAgentApproval', 2),
         grantedScopes: [...GRADER],
         viewerId: 'triager-1',
       });
@@ -660,7 +677,7 @@ describe('grade_report', () => {
     it('gives a read the provider’s guidance alone', async () => {
       const { graphql } = api(() => ({ adjudicateReport: certificate }));
       harness = await connectTools({
-        graphql: noTokenOnce(graphql, 'GetOrgReport'),
+        graphql: noToken(graphql, 'GetOrgReport'),
         grantedScopes: [...GRADER],
         viewerId: 'triager-1',
       });

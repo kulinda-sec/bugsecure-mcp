@@ -396,32 +396,85 @@ describe('resendingLostWrites', () => {
     return provider;
   };
 
-  it('says this attempt did not write the change when no access token could be had, sending nothing', async () => {
-    // The first token fails; a second one would come after the deadline.
-    const tokens = failingTokens(
-      (call) => call === 1,
-      (call) => call === 2,
-    );
-    const fetch = vi.fn(() =>
+  /** One outcome per token request: a provider failure with that code, or a token at hand. */
+  const tokenSequence = (outcomes: readonly (ErrorCode | 'ok')[]) => {
+    const messages: Partial<Record<ErrorCode, string>> = {
+      UPSTREAM_UNAVAILABLE: 'Could not refresh the BugSecure session.',
+      CREDENTIALS_BUSY: 'Another bugsecure-mcp process is updating the stored BugSecure login.',
+      SESSION_EXPIRED: 'The BugSecure session has expired or was revoked.',
+      NOT_LOGGED_IN: 'bugsecure-mcp is not signed in to BugSecure.',
+    };
+    let calls = 0;
+    const provider: AccessTokenProvider & { calls: () => number } = {
+      calls: () => calls,
+      getAccessToken: () => {
+        const outcome = outcomes[Math.min(calls, outcomes.length - 1)] ?? 'ok';
+        calls += 1;
+        return outcome === 'ok'
+          ? Promise.resolve('t1')
+          : Promise.reject(new BugSecureError(outcome, messages[outcome] ?? 'No token.'));
+      },
+      invalidate: () => undefined,
+    };
+    return provider;
+  };
+  const answered = () =>
+    vi.fn(() =>
       Promise.resolve(
         new Response(JSON.stringify({ data: { addReportComment: posted } }), {
           headers: { 'content-type': 'application/json' },
         }),
       ),
     );
+
+  // Nothing was sent, so trying again is free: once, under the same key, when the provider's failure
+  // may pass (a refresh or an exchange that failed, a busy credentials lock) and time allows.
+  it.each(['UPSTREAM_UNAVAILABLE', 'CREDENTIALS_BUSY'] as const)(
+    'sends a write whose first token failed with %s on a second try, in the same call',
+    async (code) => {
+      const tokens = tokenSequence([code, 'ok']);
+      const fetch = answered();
+      await expect(
+        apiClient(tokens, fetch).request(AddReportCommentDocument, variables, {
+          answerBy: Date.now() + MIN_RESEND_MS + 300,
+        }),
+      ).resolves.toEqual({ addReportComment: posted });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(tokens.calls()).toBe(2);
+    },
+  );
+
+  it('says this attempt did not write the change when no access token could be had twice, sending nothing', async () => {
+    const tokens = tokenSequence(['UPSTREAM_UNAVAILABLE', 'UPSTREAM_UNAVAILABLE']);
+    const fetch = answered();
     const error: unknown = await apiClient(tokens, fetch)
       .request(AddReportCommentDocument, variables, { answerBy: Date.now() + MIN_RESEND_MS + 300 })
       .catch((e: unknown) => e);
     expect(error).toBeInstanceOf(BugSecureError);
-    expect((error as BugSecureError).code).toBe('UPSTREAM_UNAVAILABLE');
     const text = describeError(error as BugSecureError, 'local');
-    expect(text).toContain(
-      'This attempt did not write this change: Could not refresh the BugSecure session.',
-    );
-    // The provider's own guidance on the cause, then, for an approved write, what calling again does.
-    expect(text).toContain('could not be reached; retry shortly. ' + NOT_SENT_HINT);
+    expect(text).toContain('This attempt did not write this change');
+    expect(text).toContain('Could not refresh the BugSecure session.');
+    expect(text).toContain(NOT_SENT_HINT);
     expect(text).not.toContain('may still have been made');
     expect(text).not.toContain(OUTCOME_UNKNOWN_HINT);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(tokens.calls()).toBe(2);
+  });
+
+  it.each([
+    ['a failure that does not pass (an expired session)', 'SESSION_EXPIRED', MIN_RESEND_MS + 300],
+    ['a failure that does not pass (not signed in)', 'NOT_LOGGED_IN', MIN_RESEND_MS + 300],
+    ['too little time left', 'UPSTREAM_UNAVAILABLE', MIN_RESEND_MS - 300],
+  ] as const)('does not try a write again after %s', async (_why, code, left) => {
+    const tokens = tokenSequence([code, 'ok']);
+    const fetch = answered();
+    const error: unknown = await apiClient(tokens, fetch)
+      .request(AddReportCommentDocument, variables, { answerBy: Date.now() + left })
+      .catch((e: unknown) => e);
+    expect(describeError(error as BugSecureError, 'local')).toContain(
+      'This attempt did not write this change',
+    );
+    expect((error as BugSecureError).code).toBe(code);
     expect(fetch).not.toHaveBeenCalled();
     expect(tokens.calls()).toBe(1);
   });
