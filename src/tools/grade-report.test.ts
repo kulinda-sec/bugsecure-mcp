@@ -387,17 +387,29 @@ describe('grade_report', () => {
     }
   });
 
-  // Every combination of the three fields: the ones the API sends decide, the others are unread. An
-  // organisation's grade never replaces another, so one awaiting review cannot carry a supersedesId.
+  // All 16 combinations of the three fields (awaiting review or not; no review or one of its three
+  // outcomes; replacing another grade or not). Two decide an outcome; every other one ends in an answer
+  // that the grade WAS recorded and names list_org_certificates: a review's end or a replacement,
+  // read as it is, or, for a grade said to await review that carries a review or replaces another (the
+  // organisation's grade never does), unread.
+  const UNREAD = 'did not say whether it awaits its review';
   it.each([
     [false, null, null, 'NO_REWARD_PAYABLE'],
-    [true, null, null, 'AWAITING_CRITICAL_REVIEW'],
-    [false, 'CONFIRMED', null, 'reviewed it and confirmed it'],
-    [false, 'LAPSED', null, 'ended without a review'],
-    [false, 'CHANGED', 'adj-org', 'replaced it with its own grade'],
     [false, null, 'adj-org', 'another grade has replaced it since'],
-    [true, 'CONFIRMED', null, 'did not say whether it awaits its review'],
-    [true, null, 'adj-org', 'did not say whether it awaits its review'],
+    [false, 'CONFIRMED', null, 'reviewed it and confirmed it'],
+    [false, 'CONFIRMED', 'adj-org', 'reviewed it and confirmed it'],
+    [false, 'CHANGED', null, 'replaced it with its own grade'],
+    [false, 'CHANGED', 'adj-org', 'replaced it with its own grade'],
+    [false, 'LAPSED', null, 'ended without a review'],
+    [false, 'LAPSED', 'adj-org', 'ended without a review'],
+    [true, null, null, 'AWAITING_CRITICAL_REVIEW'],
+    [true, null, 'adj-org', UNREAD],
+    [true, 'CONFIRMED', null, UNREAD],
+    [true, 'CONFIRMED', 'adj-org', UNREAD],
+    [true, 'CHANGED', null, UNREAD],
+    [true, 'CHANGED', 'adj-org', UNREAD],
+    [true, 'LAPSED', null, UNREAD],
+    [true, 'LAPSED', 'adj-org', UNREAD],
   ])(
     'reads awaiting %s, review %s, replacing %s as %s',
     async (awaitingCriticalReview, outcome, supersedesId, expected) => {
@@ -418,7 +430,9 @@ describe('grade_report', () => {
         expect(result.structuredContent).toEqual({ outcome: expected, certificate: null });
       else {
         expect(result.isError).toBe(true);
+        expect(textOf(result)).toContain('The grade WAS recorded');
         expect(textOf(result)).toContain(expected);
+        expect(textOf(result)).toContain('list_org_certificates');
       }
     },
   );
