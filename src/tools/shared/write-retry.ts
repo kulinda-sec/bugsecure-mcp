@@ -92,6 +92,11 @@ export interface WriteRetryOptions {
    * a 401 that would have it retried under a new approval).
    */
   readonly onMayHaveWritten?: (() => void) | undefined;
+  /**
+   * How a write that is not a change the user approved (the registration of an approval) is said
+   * when this attempt did not send it: the lead before its cause, and what to do when time ran out.
+   */
+  readonly unsent?: { readonly lead: string; readonly hint: string } | undefined;
 }
 
 const isMutation = (query: string): boolean => /^\s*mutation\b/.test(query);
@@ -193,17 +198,24 @@ const NOT_SENT_HOW: Readonly<Record<'no-token' | 'no-connection', readonly [stri
  * refused for its access token (a 401: it went out, and nothing ran), it says so: it could not be
  * sent again, not that it was never sent.
  */
-const notSent = (error: RequestNotSentError, approved: boolean): BugSecureError =>
-  error.reason === 'due'
+const notSent = (
+  error: RequestNotSentError,
+  approved: boolean,
+  unsent: WriteRetryOptions['unsent'],
+): BugSecureError => {
+  const lead = unsent?.lead ?? 'This attempt did not write this change';
+  return error.reason === 'due'
     ? new BugSecureError(
         'CALL_DEADLINE',
-        'This attempt did not write this change: this call ran out of time before it could be sent to ' +
-          'BugSecure with a valid access token.',
-        { cause: error, ...(approved ? approvedNotSent(error) : {}) },
+        `${lead}: this call ran out of time before it could be sent to BugSecure with a valid access token.`,
+        {
+          cause: error,
+          ...(approved ? approvedNotSent(error) : unsent === undefined ? {} : { hint: unsent.hint }),
+        },
       )
     : new BugSecureError(
         error.code,
-        `This attempt did not write this change: ${NOT_SENT_HOW[error.reason][error.tokenRefused ? 1 : 0]}${error.message}`,
+        `${lead}: ${NOT_SENT_HOW[error.reason][error.tokenRefused ? 1 : 0]}${error.message}`,
         {
           requiredScopes: error.requiredScopes,
           scopeMatch: error.scopeMatch,
@@ -212,6 +224,7 @@ const notSent = (error: RequestNotSentError, approved: boolean): BugSecureError 
           ...(approved ? approvedNotSent(error) : {}),
         },
       );
+};
 
 /**
  * What became of the one resend: none was made (no time), none could be sent (no access token could
@@ -294,7 +307,7 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
               await wait(NOT_SENT_RETRY_WAIT_MS, signal);
               continue;
             }
-            throw notSent(error, options.approved === true);
+            throw notSent(error, options.approved === true, options.unsent);
           }
           if (!isLost(error)) throw error;
           // The answer was lost: the write may have been made, whatever the resend finds.

@@ -18,6 +18,7 @@ import {
   type FakeGraphQL,
   lookups,
   type OperationHandler,
+  operationNameOf,
 } from '../../test/helpers/fake-graphql.js';
 import { REPORTER_ID } from '../../test/helpers/report-fixtures.js';
 import {
@@ -39,6 +40,8 @@ import {
   textOf,
 } from '../../test/helpers/tool-harness.js';
 import { BugSecureError } from '../errors.js';
+import { type GraphQLClient, RequestNotSentError } from '../graphql/client.js';
+import { MIN_RESEND_MS, NOT_SENT_RETRY_WAIT_MS } from './shared/write-retry.js';
 import { mapGraphQLErrors } from '../graphql/errors.js';
 import { createLogger, silentLogger } from '../logger.js';
 import { SCOPES } from '../scopes.js';
@@ -921,6 +924,99 @@ describe('aborting while waiting', () => {
     await expect(waiting).rejects.toThrow('client went away');
     expect(approvals.created[0]?.polls).toBe(1);
     expect(writesIn(graphql)).toEqual([]);
+  });
+});
+
+// The lookup and the registration of an approval are bounded by the call's deadline, as the write is: an
+// approval is never registered for a call that has already answered.
+describe('asking for an approval within the call', () => {
+  const payload: WritePayload = {
+    action: 'comment on one of your reports',
+    parts: [
+      mutation(AddReportCommentDocument, { input: { reportId: 'r1', content: 'a', isInternal: false } }),
+    ],
+  };
+  const ctx = {
+    mcpReq: { requestState: () => undefined, inputResponses: undefined },
+  } as never as ServerContext;
+  /** As the API client does: nothing is sent once the answer is due; and, if asked, a passing token failure first. */
+  const api = (failFirstRegistration: boolean) => {
+    const approvals = fakeAgentApprovals('pending');
+    const inner = fakeGraphQL({ ...lookups(), ...approvals.handlers });
+    const registered: number[] = [];
+    let failed = !failFirstRegistration;
+    const graphql: GraphQLClient = {
+      request: (document, variables, options) => {
+        if (options?.answerBy !== undefined && Date.now() >= options.answerBy)
+          return Promise.reject(new RequestNotSentError(false));
+        if (operationNameOf(document) === 'CreateAgentApproval') {
+          if (!failed) {
+            failed = true;
+            return Promise.reject(
+              new RequestNotSentError(
+                false,
+                new BugSecureError(
+                  'UPSTREAM_UNAVAILABLE',
+                  'Could not obtain BugSecure API access for this connection.',
+                ),
+              ),
+            );
+          }
+          registered.push(Date.now());
+        }
+        return inner.request(document, variables, options);
+      },
+    };
+    return { approvals, graphql, registered };
+  };
+  const check = (graphql: GraphQLClient, deadlineAt: number) =>
+    testGate({ answerMarginMs: 0 }).check(
+      {
+        toolName: 'add_report_comment',
+        args: { reportId: 'r1', content: 'a' },
+        ctx,
+        clientCapabilities: { elicitation: { url: {} } },
+        graphql,
+        signal: new AbortController().signal,
+        deadlineAt,
+      },
+      () => Promise.resolve(payload),
+    );
+
+  it('registers nothing when a passing token failure leaves no time for the wait and the try', async () => {
+    const { approvals, graphql, registered } = api(true);
+    const error: unknown = await check(graphql, Date.now() + 350).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(BugSecureError);
+    expect((error as BugSecureError).message).toMatch(
+      /^Nothing was sent, and the user was not asked to approve anything/,
+    );
+    expect((error as BugSecureError).message).not.toContain('this change');
+    expect(registered).toEqual([]);
+    expect(approvals.created).toHaveLength(0);
+  });
+
+  it('registers before the deadline when there is time, after the wait when a passing failure needs it', async () => {
+    for (const [failFirst, left] of [
+      [false, 1_200],
+      [true, NOT_SENT_RETRY_WAIT_MS + MIN_RESEND_MS + 300],
+    ] as const) {
+      const { approvals, graphql, registered } = api(failFirst);
+      const deadline = Date.now() + left;
+      const outcome = await check(graphql, deadline);
+      expect(outcome.kind).toBe('respond');
+      expect(approvals.created).toHaveLength(1);
+      expect(registered).toHaveLength(1);
+      expect(registered[0]).toBeLessThan(deadline);
+    }
+  });
+
+  it('asks nothing when the answer is due before BugSecure could be asked about the change', async () => {
+    const { approvals, graphql } = api(false);
+    const error: unknown = await check(graphql, Date.now() - 1).catch((e: unknown) => e);
+    expect((error as BugSecureError).message).toMatch(
+      /^Nothing was sent, and the user was not asked to approve anything/,
+    );
+    expect(approvals.created).toHaveLength(0);
   });
 });
 
