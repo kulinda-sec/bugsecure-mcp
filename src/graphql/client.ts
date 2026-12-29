@@ -80,11 +80,13 @@ export interface GraphQLClientOptions {
   readonly tokens: AccessTokenProvider;
   readonly timeoutMs: number;
   /**
-   * The fetch to send with (default: the global one, which never retries a request it has written).
-   * The client takes a refused connection or a name that did not resolve as proof that nothing was
-   * sent, and says so of a write (`NO_CONNECTION_CODES`). With a fetch that may retry a request it
-   * has already written (an HTTP/2 agent, a retrying interceptor, a dispatcher retrying POST), a
-   * refused connection is not proof that nothing was sent: do not use one for writes.
+   * The fetch to send with (default: the global one). The client takes a refused connection or a
+   * name that did not resolve as proof that the API ran nothing for the request, and says so of a
+   * write (`NO_CONNECTION_CODES`). Node's own fetch sends a written request again only after a 421
+   * (Misdirected Request), which says the request was not processed: a refused connection then
+   * ends a request written once, and "not written" still holds. With a fetch that may retry a
+   * request it has written for any other reason (an HTTP/2 agent, a retrying interceptor, a
+   * dispatcher retrying POST), a refused connection is not that proof: do not use one for writes.
    */
   readonly fetch?: FetchFn;
   readonly logger?: Logger;
@@ -148,11 +150,12 @@ export class RequestNotSentError extends BugSecureError {
             requiredScopes: providerFailure.requiredScopes,
             scopeMatch: providerFailure.scopeMatch,
             // The provider's own guidance; for its passing failure, what failed said as it is (signing
-            // in: the API itself was not reached), not the code's "could not be reached".
+            // in, the API itself not reached; or, after the API refused the token, getting a fresh
+            // one), not the code's "could not be reached".
             ...(providerFailure.hint !== undefined
               ? { hint: providerFailure.hint }
               : reason === 'no-token' && providerFailure.code === 'UPSTREAM_UNAVAILABLE'
-                ? { hint: SIGN_IN_FAILED_HINT }
+                ? { hint: tokenRefused ? FRESH_TOKEN_FAILED_HINT : SIGN_IN_FAILED_HINT }
                 : {}),
             ...(providerFailure.addendum === undefined ? {} : { addendum: providerFailure.addendum }),
             cause: providerFailure,
@@ -164,8 +167,9 @@ export class RequestNotSentError extends BugSecureError {
 }
 
 /**
- * Network failures that prove the request never left, by the code of the error Node's fetch gives
- * as its cause. ENOTFOUND and EAI_AGAIN come from resolving the API's name (no address, or none for
+ * Network failures that prove the API ran nothing for the request, by the code of the error Node's
+ * fetch gives as its cause: the last connection was never made (and a request written before it,
+ * which only a 421 makes Node's fetch send again, was not processed: see `GraphQLClientOptions.fetch`). ENOTFOUND and EAI_AGAIN come from resolving the API's name (no address, or none for
  * now): before any connection exists, and a connection already open is reused without a lookup.
  * ECONNREFUSED comes from opening the connection (the peer answered with a reset): an open
  * connection that is reset reports ECONNRESET instead. Left out, as they can come after the request
@@ -188,6 +192,10 @@ const noConnectionMade = (error: unknown): boolean => {
 /** A token provider that could not get a token for now: signing in failed, the API was not reached. */
 export const SIGN_IN_FAILED_HINT =
   'Signing in to the BugSecure API failed for now (the API itself was not reached); try again shortly.';
+
+/** The same, once the API had refused the access token: it was reached, getting a fresh token failed. */
+const FRESH_TOKEN_FAILED_HINT =
+  'The BugSecure API refused the access token, and getting a fresh one failed for now; try again shortly.';
 
 /** The longest a timer can wait: Node fires a longer one at once (TimeoutOverflowWarning). */
 const MAX_TIMER_MS = 2 ** 31 - 1;
@@ -265,7 +273,8 @@ export const createGraphQLClient = (options: GraphQLClientOptions): GraphQLClien
           tokenRefused,
           new BugSecureError(
             'UPSTREAM_UNAVAILABLE',
-            'The BugSecure API could not be reached: no connection to it could be made.',
+            // True of the last connection, also after a 421 replay (see GraphQLClientOptions.fetch).
+            'The BugSecure API could not be reached: its name did not resolve, or it refused the connection.',
             { cause: error },
           ),
           'no-connection',

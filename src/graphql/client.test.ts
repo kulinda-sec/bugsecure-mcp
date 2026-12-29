@@ -1,3 +1,6 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
 import { describe, expect, it, vi } from 'vitest';
 
 import { BugSecureError, describeError } from '../errors.js';
@@ -191,6 +194,29 @@ describe('GraphQL client', () => {
       tokenRefused: false,
     });
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  // The API was reached: it refused the token. Only getting a fresh one failed.
+  it('says the API refused the token when its fresh one could not be had, not that it was not reached', async () => {
+    let calls = 0;
+    const provider: AccessTokenProvider & { invalidated: string[] } = {
+      invalidated: [],
+      getAccessToken: () =>
+        ++calls === 1
+          ? Promise.resolve('t1')
+          : Promise.reject(
+              new BugSecureError('UPSTREAM_UNAVAILABLE', 'Could not refresh the BugSecure session.'),
+            ),
+      invalidate: () => undefined,
+    };
+    const fetch = vi.fn(() => Promise.resolve(new Response('', { status: 401 })));
+    const error: unknown = await client(fetch, provider)
+      .request(SearchProgramsDocument, vars)
+      .catch((e: unknown) => e);
+    const text = describeError(error as BugSecureError, 'local');
+    expect(text).toContain('The BugSecure API refused the access token');
+    expect(text).not.toContain('was not reached');
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -720,6 +746,43 @@ describe('GraphQL client', () => {
       .catch((e: unknown) => e);
     expect(error).not.toBeInstanceOf(RequestNotSentError);
     expect(error).not.toBeInstanceOf(BugSecureError);
+  });
+
+  // The known limit, on loopback only: after a 421 (Misdirected Request), which says the request was not
+  // processed, Node's own fetch sends it once more on a new connection. Here that connection is refused,
+  // so a request that was written once ends as one that made no connection. "Not written" still holds:
+  // the 421 said it was not processed.
+  it('reads a refused connection after a 421 replay as no connection made: the request was not processed', async () => {
+    const received: string[] = [];
+    const server = createServer((request, response) => {
+      let body = '';
+      request.on('data', (chunk: Buffer) => {
+        body += chunk.toString();
+      });
+      request.on('end', () => {
+        received.push(body);
+        server.close(); // the next connection is refused
+        response.writeHead(421, { connection: 'close', 'content-type': 'text/plain' });
+        response.end('misdirected');
+      });
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const { port } = server.address() as AddressInfo;
+    const error: unknown = await createGraphQLClient({
+      url: `http://127.0.0.1:${String(port)}/graphql`,
+      tokens: tokens(),
+      timeoutMs: 5_000,
+    })
+      .request(SearchProgramsDocument, vars)
+      .catch((e: unknown) => e);
+    expect(received).toHaveLength(1);
+    expect(JSON.parse(received[0] ?? '{}')).toMatchObject({ operationName: 'SearchPrograms' });
+    expect(error).toBeInstanceOf(RequestNotSentError);
+    expect(error).toMatchObject({ reason: 'no-connection' });
+    // What is said of it holds for the last connection, not for a request never written.
+    expect((error as BugSecureError).message).toContain('refused the connection');
   });
 
   // Anything else may have come after the request was written: not said to be unsent.

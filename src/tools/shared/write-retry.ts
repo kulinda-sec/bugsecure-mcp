@@ -204,7 +204,7 @@ const NOT_SENT_HOW: Readonly<Record<'no-token' | 'no-connection', readonly [stri
  * after others were written, and when another call made the same change with the same approval.
  * Time ran out: the message says so, and an approved write's answer adds what calling again does.
  * No access token could be had: the provider's own failure (code, guidance), not a lost answer.
- * No connection could be made: the API could not be reached, and nothing went out. After a request
+ * No connection could be made: the API could not be reached, and ran nothing for it. After a request
  * refused for its access token (a 401: it went out, and nothing ran), it says so: it could not be
  * sent again, not that it was never sent. `refused`: whether any try of this write was refused so,
  * as a later try that could not be sent does not undo what an earlier one met.
@@ -306,7 +306,7 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
       const { signal } = requestOptions;
       // The first send. One the client did not send at all is tried once more, under the same key,
       // after a moment (`NOT_SENT_RETRY_WAIT_MS`), when its cause may pass and time allows for the
-      // wait and the try: nothing went out, so a second try costs nothing, and only if that is not
+      // wait and the try: the API ran nothing for it, so a second try costs nothing, and only if that is not
       // sent either does the write end as not written by this attempt.
       let first: unknown;
       // Whether a try went out and was refused for its access token: known for the whole write.
@@ -325,7 +325,7 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
               mayPass(error) &&
               timeLeft(requestOptions.answerBy) >= NOT_SENT_RETRY_WAIT_MS + MIN_RESEND_MS
             ) {
-              options.logger.info('write not sent; trying once more after a moment, nothing went out');
+              options.logger.info('write not sent; trying once more after a moment, nothing ran');
               await wait(NOT_SENT_RETRY_WAIT_MS, signal);
               continue;
             }

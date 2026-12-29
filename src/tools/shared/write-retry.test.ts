@@ -479,7 +479,7 @@ describe('resendingLostWrites', () => {
             false,
             new BugSecureError(
               'UPSTREAM_UNAVAILABLE',
-              'The BugSecure API could not be reached: no connection to it could be made.',
+              'The BugSecure API could not be reached: its name did not resolve, or it refused the connection.',
             ),
             'no-connection',
           ),

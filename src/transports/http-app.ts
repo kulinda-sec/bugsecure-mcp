@@ -55,8 +55,9 @@ export interface HttpAppOptions {
   readonly logger: Logger;
   readonly tools?: readonly AnyTool[];
   /**
-   * Outbound fetch for GraphQL (tests). It must not retry a request it has written: the API client
-   * takes a refused connection as proof that nothing was sent (see `GraphQLClientOptions.fetch`).
+   * Outbound fetch for GraphQL (tests). It must not retry a written request except after a 421
+   * (Misdirected Request), as Node's own fetch does: the API client takes a refused connection as
+   * proof that the API ran nothing for the request (see `GraphQLClientOptions.fetch`).
    */
   readonly fetch?: FetchFn;
   /** Clock for the rate limiter (tests). */
