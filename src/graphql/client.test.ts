@@ -768,38 +768,50 @@ describe('GraphQL client', () => {
   // processed, Node's own fetch sends it once more on a new connection. Here that connection is refused,
   // so a request that was written once ends as one that made no connection. "Not written" still holds:
   // the 421 said it was not processed.
-  it('reads a refused connection after a 421 replay as no connection made: the request was not processed', async () => {
-    const received: string[] = [];
-    const server = createServer((request, response) => {
-      let body = '';
-      request.on('data', (chunk: Buffer) => {
-        body += chunk.toString();
+  // Run on every platform of the CI matrix. The replay is Node's fetch's own (the Fetch standard's step
+  // for a 421, in JavaScript), so it does not depend on the platform; the refusal does, in when it
+  // comes: at once on Linux and macOS, but on Windows only after the system's own retries of the
+  // connection (about two seconds). Nothing here depends on how fast it comes: no timing is asserted,
+  // and the client's timeout (20 s) and the test's (30 s) leave room for a slow refusal on a loaded
+  // runner; a refusal that never came would end in the client's timeout, which this test would report.
+  it(
+    'reads a refused connection after a 421 replay as no connection made: the request was not processed',
+    {
+      timeout: 30_000,
+    },
+    async () => {
+      const received: string[] = [];
+      const server = createServer((request, response) => {
+        let body = '';
+        request.on('data', (chunk: Buffer) => {
+          body += chunk.toString();
+        });
+        request.on('end', () => {
+          received.push(body);
+          server.close(); // the next connection is refused
+          response.writeHead(421, { connection: 'close', 'content-type': 'text/plain' });
+          response.end('misdirected');
+        });
       });
-      request.on('end', () => {
-        received.push(body);
-        server.close(); // the next connection is refused
-        response.writeHead(421, { connection: 'close', 'content-type': 'text/plain' });
-        response.end('misdirected');
+      await new Promise<void>((resolve) => {
+        server.listen(0, '127.0.0.1', resolve);
       });
-    });
-    await new Promise<void>((resolve) => {
-      server.listen(0, '127.0.0.1', resolve);
-    });
-    const { port } = server.address() as AddressInfo;
-    const error: unknown = await createGraphQLClient({
-      url: `http://127.0.0.1:${String(port)}/graphql`,
-      tokens: tokens(),
-      timeoutMs: 5_000,
-    })
-      .request(SearchProgramsDocument, vars)
-      .catch((e: unknown) => e);
-    expect(received).toHaveLength(1);
-    expect(JSON.parse(received[0] ?? '{}')).toMatchObject({ operationName: 'SearchPrograms' });
-    expect(error).toBeInstanceOf(RequestNotSentError);
-    expect(error).toMatchObject({ reason: 'no-connection' });
-    // What is said of it holds for the last connection, not for a request never written.
-    expect((error as BugSecureError).message).toContain('refused the connection');
-  });
+      const { port } = server.address() as AddressInfo;
+      const error: unknown = await createGraphQLClient({
+        url: `http://127.0.0.1:${String(port)}/graphql`,
+        tokens: tokens(),
+        timeoutMs: 20_000,
+      })
+        .request(SearchProgramsDocument, vars)
+        .catch((e: unknown) => e);
+      expect(received).toHaveLength(1);
+      expect(JSON.parse(received[0] ?? '{}')).toMatchObject({ operationName: 'SearchPrograms' });
+      expect(error).toBeInstanceOf(RequestNotSentError);
+      expect(error).toMatchObject({ reason: 'no-connection' });
+      // What is said of it holds for the last connection, not for a request never written.
+      expect((error as BugSecureError).message).toContain('refused the connection');
+    },
+  );
 
   // Anything else may have come after the request was written: not said to be unsent.
   it.each(['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'EHOSTUNREACH', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT'])(
