@@ -167,8 +167,8 @@ export const gradeReport = defineTool({
     'Grade (severity and reward) a report submitted to a programme of an organisation the user belongs to, ' +
     'AS THAT ORGANISATION: organisations grade their own reports. The organisation must have enabled "AI ' +
     'grading" (separate from AI triage access). The grade is BINDING and cannot be edited or withdrawn. On a ' +
-    'bug bounty programme it issues a signed payout certificate the organisation owes the researcher where ' +
-    'the report’s bound reward grid pays for the severity, either side may appeal it (BugSecure, the neutral ' +
+    'bug bounty programme it issues a signed payout certificate the organisation owes the researcher when ' +
+    'the grade pays (an amount above 0, from the report’s bound grid or an override), either side may appeal it (BugSecure, the neutral ' +
     'third party, re-examines it), and a CRITICAL grade is provisional: no certificate issues until ' +
     'BugSecure reviews it (5 business days; if the review lapses the grade stands). On a vulnerability ' +
     'disclosure programme nothing pays and the grade is final at once. One grade per report. First read ' +
@@ -225,7 +225,7 @@ export const gradeReport = defineTool({
       .enum(OUTCOMES)
       .describe(
         'AWAITING_CRITICAL_REVIEW: provisional until BugSecure reviews it. NO_REWARD_PAYABLE: nothing is ' +
-          'owed; the grid pays nothing for this severity (a vulnerability disclosure programme pays none).',
+          'owed; this grade pays nothing (an amount of 0), so no certificate is issued.',
       ),
     certificate: z
       .object({
@@ -274,7 +274,8 @@ export const gradeReport = defineTool({
     // Through this tool the grader is always the organization. Its CRITICAL grade issues no certificate
     // either because it waits on BugSecure's review (a bug bounty programme) or because nothing pays and
     // the grade is final (a vulnerability disclosure programme): only the API knows which, so ask it.
-    // Any other grade without a certificate is a severity the grid does not pay.
+    // Any other grade without a certificate pays nothing: its amount is 0 (a severity the grid does not
+    // pay, an amount set to 0, every grade on a vulnerability disclosure programme).
     const outcome: (typeof OUTCOMES)[number] =
       c !== null
         ? 'CERTIFICATE_ISSUED'

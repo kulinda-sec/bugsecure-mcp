@@ -1,7 +1,8 @@
 # Tool: grade_report (grade:write) — grade a report as the organization that owns it.
 # Returns null when no certificate issues: an organization's Critical grade on a
-# bug bounty programme waits on BugSecure's review, and a severity the grid does
-# not pay (every severity, on a vulnerability disclosure programme) issues none.
+# bug bounty programme waits on BugSecure's review, and a grade that pays nothing
+# (an amount of 0: a severity the grid does not pay, an amount set to 0, every
+# grade on a vulnerability disclosure programme) issues none.
 mutation GradeReport($input: AdjudicateReportInput!, $clientRequestId: String!) {
   adjudicateReport(input: $input, clientRequestId: $clientRequestId) {
     id

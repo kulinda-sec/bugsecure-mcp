@@ -739,6 +739,20 @@ describe('grade_report', () => {
     });
   });
 
+  // An amount of 0 is a grade that pays nothing, whether the grid pays nothing for the severity or
+  // the amount was set to 0 on a band that pays: what is said holds in both.
+  it('says a grade that pays nothing issues no certificate, not that its severity pays nothing', async () => {
+    harness = await connectTools({ graphql: fakeGraphQL({}), grantedScopes: [...GRADER] });
+    const tool = (await harness.client.listTools()).tools.find((t) => t.name === 'grade_report');
+    const outcome = (tool?.outputSchema?.properties as Record<string, { description?: string }>).outcome;
+    expect(outcome?.description).toContain(
+      'this grade pays nothing (an amount of 0), so no certificate is issued',
+    );
+    expect(outcome?.description).not.toContain('for this severity');
+    expect(tool?.description).toContain('when the grade pays (an amount above 0');
+    expect(tool?.description).not.toContain('pays for the severity');
+  });
+
   it('reports a grade the grid does not pay, without reading it back', async () => {
     const { graphql } = api(() => ({ adjudicateReport: null }));
     harness = await connectTools({ graphql, grantedScopes: [...GRADER], viewerId: 'triager-1' });

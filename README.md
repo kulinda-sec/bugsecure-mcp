@@ -253,9 +253,10 @@ enough — without it the tool says so and nothing is sent). It also needs
 `triage:read`: the report is read before the grade is asked for or sent, and a
 Critical grade is read back to tell whether it awaits BugSecure's review. Treat
 it as signing: the grade is binding and cannot be edited or withdrawn. On a bug
-bounty programme, where the report's reward grid pays for the severity, it
-immediately issues a signed payout certificate your organization owes the
-researcher; it can be appealed (by the researcher or your organization), and
+bounty programme, a grade that pays (an amount above 0, from the report's reward
+grid or an override) immediately issues a signed payout certificate your
+organization owes the researcher, and one with an amount of 0 issues none; it
+can be appealed (by the researcher or your organization), and
 BugSecure, as the appointed third party, re-examines an appealed grade; a
 **Critical** grade is provisional: no certificate issues until BugSecure reviews
 it (within 5 business days; if the review lapses, your grade stands). On a
