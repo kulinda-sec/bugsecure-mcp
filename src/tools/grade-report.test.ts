@@ -641,10 +641,14 @@ describe('grade_report', () => {
 
       expect(first.isError).toBe(true);
       const text = textOf(first);
-      expect(text).toContain('This attempt did not write this change: Could not obtain BugSecure API access');
-      // The cause's own guidance, then what calling again does.
-      expect(text).toContain('could not be reached; retry shortly.');
-      expect(text).toContain(NOT_SENT_HINT);
+      // What failed, said as it is (signing in, not the API), and one instruction about calling again.
+      expect(text).toContain(
+        'This attempt did not write this change: it could not get an access token for the BugSecure API, so ' +
+          'it was not sent. Could not obtain BugSecure API access for this connection.',
+      );
+      expect(text).not.toContain('could not be reached');
+      expect(text.split(NOT_SENT_HINT)).toHaveLength(2);
+      expect(text.replace(NOT_SENT_HINT, '')).not.toMatch(/retry|try again/i);
       expect(graphql.calls.filter((c) => c.operation === 'GradeReport')).toHaveLength(0);
 
       const second = await harness.call('grade_report', ARGS);
@@ -669,6 +673,8 @@ describe('grade_report', () => {
 
       expect(result.isError).toBe(true);
       expect(textOf(result)).toContain('Could not obtain BugSecure API access');
+      expect(textOf(result)).toContain('Signing in to the BugSecure API failed for now');
+      expect(textOf(result)).not.toContain('could not be reached');
       expect(textOf(result)).not.toContain(NOT_SENT_HINT);
       expect(approvals.created).toHaveLength(0);
       expect(harness.prompts).toHaveLength(0);
@@ -686,6 +692,8 @@ describe('grade_report', () => {
 
       expect(result.isError).toBe(true);
       expect(textOf(result)).toContain('Could not obtain BugSecure API access');
+      expect(textOf(result)).toContain('Signing in to the BugSecure API failed for now');
+      expect(textOf(result)).not.toContain('could not be reached');
       expect(textOf(result)).not.toContain(NOT_SENT_HINT);
     });
   });

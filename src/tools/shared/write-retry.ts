@@ -109,51 +109,6 @@ const wait = (ms: number, signal: AbortSignal | undefined): Promise<void> => {
 };
 
 /**
- * What to do after an approved write this attempt did not send. The approval the user gave is
- * still unused, so a call with the same arguments finds it and sends the change at once, with no
- * second look; and if another call used it meanwhile (the same change asked for twice at once),
- * the change may already be made.
- */
-export const NOT_SENT_HINT =
-  'Calling this tool again with the same arguments while the user’s approval is still valid sends this ' +
-  'change at once, without asking them again: ask the user whether they still want it before calling ' +
-  'again. If another call may have used that approval (the same change asked for twice at once), ' +
-  CHECK_BEFORE_REAPPROVING;
-
-/**
- * The rule, stated once, for which not-sent answers carry NOT_SENT_HINT: every answer for a write
- * the user approved that this attempt did not send, whatever stopped it (time ran out, no access
- * token could be had, the framework would not start it), and none other: not the registration of
- * an approval, not a read. It follows the cause's own guidance when the cause has one (the token
- * provider's: sign in again, try later), and is the guidance otherwise.
- */
-export const approvedNotSent = (causeGuidance: boolean): Pick<BugSecureErrorOptions, 'hint' | 'addendum'> =>
-  causeGuidance ? { addendum: NOT_SENT_HINT } : { hint: NOT_SENT_HINT };
-
-/**
- * The failure a write ends in when the API client did not send it: the API ran nothing for this
- * attempt. Said of this attempt and this change only, so it stays true for one part of several,
- * after others were written, and when another call made the same change with the same approval.
- * Time ran out: the message says so, and an approved write's answer adds what calling again does.
- * No access token could be had: the provider's own failure (code, guidance), not a lost answer.
- */
-const notSent = (error: RequestNotSentError, approved: boolean): BugSecureError =>
-  error.reason === 'due'
-    ? new BugSecureError(
-        'CALL_DEADLINE',
-        'This attempt did not write this change: this call ran out of time before it could be sent to ' +
-          'BugSecure with a valid access token.',
-        { cause: error, ...(approved ? approvedNotSent(false) : {}) },
-      )
-    : new BugSecureError(error.code, `This attempt did not write this change: ${error.message}`, {
-        requiredScopes: error.requiredScopes,
-        scopeMatch: error.scopeMatch,
-        ...(error.hint === undefined ? {} : { hint: error.hint }),
-        cause: error,
-        ...(approved ? approvedNotSent(true) : {}),
-      });
-
-/**
  * The token providers' failures that may pass by themselves (src/auth/stdio/session.ts,
  * src/auth/hosted/token-exchange.ts): the refresh or the exchange failed for a reason other than a
  * refused grant (the token endpoint unreachable, or answering an error), and, locally, another
@@ -168,6 +123,60 @@ export const PASSING_TOKEN_FAILURES: ReadonlySet<ErrorCode> = new Set<ErrorCode>
 /** Whether a write the client did not send may get out on a second try: its cause may pass. */
 const mayPass = (error: RequestNotSentError): boolean =>
   error.reason === 'no-token' && PASSING_TOKEN_FAILURES.has(error.code);
+
+/**
+ * What to do after an approved write this attempt did not send. The approval the user gave is
+ * still unused, so a call with the same arguments finds it and sends the change at once, with no
+ * second look; and if another call used it meanwhile (the same change asked for twice at once),
+ * the change may already be made.
+ */
+export const NOT_SENT_HINT =
+  'Calling this tool again with the same arguments while the user’s approval is still valid sends this ' +
+  'change at once, without asking them again: ask the user whether they still want it before calling ' +
+  'again. If another call may have used that approval (the same change asked for twice at once), ' +
+  CHECK_BEFORE_REAPPROVING;
+
+/**
+ * The rule, stated once, for what a not-sent answer says about calling again. Every answer for a
+ * write the user approved that this attempt did not send, whatever stopped it (time ran out, no
+ * access token could be had, the framework would not start it), carries NOT_SENT_HINT, and it is
+ * the answer's one instruction about calling again: a cause whose own guidance is to retry (time,
+ * a token provider's failure that may pass) gives way to it, and a cause whose guidance is about
+ * something else (sign in again, a permission) keeps it, before NOT_SENT_HINT. No other answer
+ * carries it: not the registration of an approval, not a read.
+ */
+export const approvedNotSent = (
+  cause?: RequestNotSentError,
+): Pick<BugSecureErrorOptions, 'hint' | 'addendum'> =>
+  cause?.reason === 'no-token' && !mayPass(cause) ? { addendum: NOT_SENT_HINT } : { hint: NOT_SENT_HINT };
+
+/**
+ * The failure a write ends in when the API client did not send it: the API ran nothing for this
+ * attempt. Said of this attempt and this change only, so it stays true for one part of several,
+ * after others were written, and when another call made the same change with the same approval.
+ * Time ran out: the message says so, and an approved write's answer adds what calling again does.
+ * No access token could be had: the provider's own failure (code, guidance), not a lost answer.
+ */
+const notSent = (error: RequestNotSentError, approved: boolean): BugSecureError =>
+  error.reason === 'due'
+    ? new BugSecureError(
+        'CALL_DEADLINE',
+        'This attempt did not write this change: this call ran out of time before it could be sent to ' +
+          'BugSecure with a valid access token.',
+        { cause: error, ...(approved ? approvedNotSent(error) : {}) },
+      )
+    : new BugSecureError(
+        error.code,
+        'This attempt did not write this change: it could not get an access token for the BugSecure API, ' +
+          `so it was not sent. ${error.message}`,
+        {
+          requiredScopes: error.requiredScopes,
+          scopeMatch: error.scopeMatch,
+          ...(error.hint === undefined ? {} : { hint: error.hint }),
+          cause: error,
+          ...(approved ? approvedNotSent(error) : {}),
+        },
+      );
 
 /**
  * What became of the one resend: none was made (no time), none could be sent (no access token could

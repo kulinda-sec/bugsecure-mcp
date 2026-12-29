@@ -133,7 +133,13 @@ export class RequestNotSentError extends BugSecureError {
         : {
             requiredScopes: providerFailure.requiredScopes,
             scopeMatch: providerFailure.scopeMatch,
-            ...(providerFailure.hint === undefined ? {} : { hint: providerFailure.hint }),
+            // The provider's own guidance; for its passing failure, what failed said as it is (signing
+            // in: the API itself was not reached), not the code's "could not be reached".
+            ...(providerFailure.hint !== undefined
+              ? { hint: providerFailure.hint }
+              : providerFailure.code === 'UPSTREAM_UNAVAILABLE'
+                ? { hint: SIGN_IN_FAILED_HINT }
+                : {}),
             ...(providerFailure.addendum === undefined ? {} : { addendum: providerFailure.addendum }),
             cause: providerFailure,
           },
@@ -142,6 +148,10 @@ export class RequestNotSentError extends BugSecureError {
     this.reason = providerFailure === undefined ? 'due' : 'no-token';
   }
 }
+
+/** A token provider that could not get a token for now: signing in failed, the API was not reached. */
+export const SIGN_IN_FAILED_HINT =
+  'Signing in to the BugSecure API failed for now (the API itself was not reached); try again shortly.';
 
 /** The longest a timer can wait: Node fires a longer one at once (TimeoutOverflowWarning). */
 const MAX_TIMER_MS = 2 ** 31 - 1;

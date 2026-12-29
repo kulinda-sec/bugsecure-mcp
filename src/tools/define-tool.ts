@@ -523,7 +523,7 @@ export const approvedWrite = (
             new BugSecureError(
               'CALL_DEADLINE',
               `Part ${String(index + 1)} of ${String(parts.length)} was not sent.`,
-              index === 0 ? approvedNotSent(false) : {},
+              index === 0 ? approvedNotSent() : {},
             ),
           );
         }

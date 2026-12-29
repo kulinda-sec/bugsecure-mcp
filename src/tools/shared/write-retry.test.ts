@@ -445,20 +445,35 @@ describe('resendingLostWrites', () => {
   );
 
   it('says this attempt did not write the change when no access token could be had twice, sending nothing', async () => {
-    const tokens = tokenSequence(['UPSTREAM_UNAVAILABLE', 'UPSTREAM_UNAVAILABLE']);
+    const tokens = tokenSequence(['UPSTREAM_UNAVAILABLE', 'CREDENTIALS_BUSY']);
     const fetch = answered();
     const error: unknown = await apiClient(tokens, fetch)
       .request(AddReportCommentDocument, variables, { answerBy: Date.now() + MIN_RESEND_MS + 300 })
       .catch((e: unknown) => e);
     expect(error).toBeInstanceOf(BugSecureError);
     const text = describeError(error as BugSecureError, 'local');
-    expect(text).toContain('This attempt did not write this change');
-    expect(text).toContain('Could not refresh the BugSecure session.');
-    expect(text).toContain(NOT_SENT_HINT);
+    expect(text).toContain(
+      'This attempt did not write this change: it could not get an access token for the BugSecure API',
+    );
+    expect(text).toContain('Another bugsecure-mcp process is updating the stored BugSecure login.');
+    // One instruction about calling again: the provider's "retry" gives way to it.
+    expect(text.split(NOT_SENT_HINT)).toHaveLength(2);
+    expect(text.replace(NOT_SENT_HINT, '')).not.toMatch(/retry|try again/i);
     expect(text).not.toContain('may still have been made');
     expect(text).not.toContain(OUTCOME_UNKNOWN_HINT);
     expect(fetch).not.toHaveBeenCalled();
     expect(tokens.calls()).toBe(2);
+  });
+
+  // One instruction about calling again; the cause's own guidance only where it is not about that.
+  it('keeps the guidance of a failure that does not pass (sign in again), then says what calling again does', async () => {
+    const error: unknown = await apiClient(tokenSequence(['SESSION_EXPIRED']), answered())
+      .request(AddReportCommentDocument, variables, { answerBy: Date.now() + MIN_RESEND_MS + 300 })
+      .catch((e: unknown) => e);
+    const text = describeError(error as BugSecureError, 'local');
+    expect(text).toMatch(/Ask the user to run `[^`]+ login`[^\n]*\. Calling this tool again/);
+    expect(text.split(NOT_SENT_HINT)).toHaveLength(2);
+    expect(text.replace(NOT_SENT_HINT, '')).not.toMatch(/retry|try again/i);
   });
 
   it.each([
