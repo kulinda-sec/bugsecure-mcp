@@ -543,6 +543,34 @@ describe('resendingLostWrites', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  // Sent once and refused for its access token (a 401: nothing ran), then not sent again: "did not
+  // write" holds, "it was not sent" would not.
+  it.each([
+    ['no fresh token could be had', ['ok', 'SESSION_EXPIRED'] as const, [], 'no fresh one could be had'],
+    [
+      'no connection could be made',
+      ['ok', 'ok'] as const,
+      [networkFailure('ECONNREFUSED')],
+      'could not be reached again',
+    ],
+  ])(
+    'says a write refused for its token was sent once when %s to send it again',
+    async (_why, tokens, failures, said) => {
+      const fetch = vi.fn().mockResolvedValueOnce(new Response('', { status: 401 }));
+      for (const failure of failures) fetch.mockRejectedValueOnce(failure);
+      const error: unknown = await apiClient(tokenSequence(tokens), fetch)
+        .request(AddReportCommentDocument, variables, { answerBy: Date.now() + 500 })
+        .catch((e: unknown) => e);
+      const text = describeError(error as BugSecureError, 'local');
+      expect(text).toContain(
+        'This attempt did not write this change: the BugSecure API refused its access token',
+      );
+      expect(text).toContain(said);
+      expect(text).not.toContain('so it was not sent');
+      expect(text).not.toContain('may still have been made');
+    },
+  );
+
   it('keeps the outcome unknown after a reset connection, which proves nothing', async () => {
     const fetch = vi.fn(() => Promise.reject(networkFailure('ECONNRESET')));
     const error: unknown = await apiClient(tokenSequence(['ok']), fetch)

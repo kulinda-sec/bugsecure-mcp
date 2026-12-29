@@ -153,13 +153,27 @@ export const approvedNotSent = (
 ): Pick<BugSecureErrorOptions, 'hint' | 'addendum'> =>
   cause?.reason === 'no-token' && !mayPass(cause) ? { addendum: NOT_SENT_HINT } : { hint: NOT_SENT_HINT };
 
+/** Why a write was not sent, said before the cause's message: first try, and after a refused token. */
+const NOT_SENT_HOW: Readonly<Record<'no-token' | 'no-connection', readonly [string, string]>> = {
+  'no-token': [
+    'it could not get an access token for the BugSecure API, so it was not sent. ',
+    'the BugSecure API refused its access token, and no fresh one could be had to send it again. ',
+  ],
+  'no-connection': [
+    '',
+    'the BugSecure API refused its access token, and it could not be reached again to send it with a fresh one. ',
+  ],
+};
+
 /**
  * The failure a write ends in when the API client did not send it: the API ran nothing for this
  * attempt. Said of this attempt and this change only, so it stays true for one part of several,
  * after others were written, and when another call made the same change with the same approval.
  * Time ran out: the message says so, and an approved write's answer adds what calling again does.
  * No access token could be had: the provider's own failure (code, guidance), not a lost answer.
- * No connection could be made: the API could not be reached, and nothing went out.
+ * No connection could be made: the API could not be reached, and nothing went out. After a request
+ * refused for its access token (a 401: it went out, and nothing ran), it says so: it could not be
+ * sent again, not that it was never sent.
  */
 const notSent = (error: RequestNotSentError, approved: boolean): BugSecureError =>
   error.reason === 'due'
@@ -171,10 +185,7 @@ const notSent = (error: RequestNotSentError, approved: boolean): BugSecureError 
       )
     : new BugSecureError(
         error.code,
-        error.reason === 'no-connection'
-          ? `This attempt did not write this change: ${error.message}`
-          : 'This attempt did not write this change: it could not get an access token for the BugSecure ' +
-              `API, so it was not sent. ${error.message}`,
+        `This attempt did not write this change: ${NOT_SENT_HOW[error.reason][error.tokenRefused ? 1 : 0]}${error.message}`,
         {
           requiredScopes: error.requiredScopes,
           scopeMatch: error.scopeMatch,
