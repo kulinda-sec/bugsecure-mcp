@@ -657,6 +657,65 @@ describe('MCP over the hosted endpoint', () => {
       expect(again.headers.get('www-authenticate')).toContain('error="invalid_token"');
     });
 
+    // A write whose answer was lost may have been made: the answer saying so, and to check before the
+    // user is asked again, reaches the client as surely as one saying it was made. A write refused for
+    // its token ran nothing: its call is answered with the 401, as any call that wrote nothing.
+    describe('a write whose token the AS refuses meanwhile', () => {
+      const comment = {
+        name: 'add_report_comment',
+        arguments: { reportId: 'r1', content: 'Here is the account.' },
+      };
+      const writesOf = (setupResult: Setup) =>
+        setupResult.apiCalls
+          .filter((c) => c.body.includes('mutation AddReportComment'))
+          .map(
+            (c) =>
+              (JSON.parse(c.body) as { variables: { clientRequestId: string } }).variables.clientRequestId,
+          );
+
+      it('delivers the warning of a write that may have been made, and answers 401 to the next request', async () => {
+        let writes = 0;
+        current = setup({}, (_auth, body) => {
+          if (!body.includes('mutation AddReportComment')) return undefined;
+          writes += 1;
+          // The first answer is lost (it may have committed); the resend's token is refused.
+          return writes === 1 ? new Response('<html>bad gateway</html>', { status: 502 }) : unauthenticated();
+        });
+        current.as.tokenResponses = [exchanged('api-1'), { status: 400, body: { error: 'invalid_grant' } }];
+        const inbound = await signer.sign({ scope: 'reports:write' });
+        const client = await connect(current, inbound);
+        try {
+          const result = await client.callTool(comment);
+          expect(result.isError).toBe(true);
+          const text = JSON.stringify(result.content);
+          expect(text).toContain('The first request may still have been made');
+          expect(text).toContain('first check whether it was made');
+          const keys = writesOf(current);
+          expect(keys).toHaveLength(2);
+          expect(new Set(keys)).toEqual(new Set([current.approvals.created[0]?.clientRequestId]));
+        } finally {
+          await client.close();
+        }
+        const again = await post(current.app, rpc('tools/list'), { authorization: `Bearer ${inbound}` });
+        expect(again.status).toBe(401);
+      });
+
+      it('answers 401 to a write refused for its token before it ran', async () => {
+        current = setup({}, (_auth, body) =>
+          body.includes('mutation AddReportComment') ? unauthenticated() : undefined,
+        );
+        current.as.tokenResponses = [exchanged('api-1'), { status: 400, body: { error: 'invalid_grant' } }];
+        const inbound = await signer.sign({ scope: 'reports:write' });
+        const client = await connect(current, inbound);
+        try {
+          await expect(client.callTool(comment)).rejects.toThrow(/invalid_token/);
+          expect(writesOf(current)).toHaveLength(1);
+        } finally {
+          await client.close();
+        }
+      });
+    });
+
     it('on a streamed (2025 legacy) answer: a tool error now, 401 on the next request', async () => {
       current = setup({}, () => unauthenticated());
       current.as.tokenResponses = [exchanged('api-1'), { status: 400, body: { error: 'invalid_grant' } }];

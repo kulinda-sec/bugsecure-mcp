@@ -83,6 +83,15 @@ export interface WriteRetryOptions {
    * registration of an approval.
    */
   readonly approved?: boolean;
+  /**
+   * Called when this call may have written: the rule, stated once. A request for the write left and
+   * BugSecure did not say it ran nothing for it: it answered with the write's result, or its answer
+   * was lost (the outcome then stays unknown, whatever comes after). Never for a call from which
+   * nothing left, nor for one whose requests BugSecure refused (for their token, or otherwise): it
+   * ran nothing for those. The transport keeps the answer of such a call (hosted: never swapped for
+   * a 401 that would have it retried under a new approval).
+   */
+  readonly onMayHaveWritten?: (() => void) | undefined;
 }
 
 const isMutation = (query: string): boolean => /^\s*mutation\b/.test(query);
@@ -270,7 +279,9 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
       let first: unknown;
       for (let tries = 0; ; tries += 1) {
         try {
-          return await graphql.request(document, variables, requestOptions);
+          const result = await graphql.request(document, variables, requestOptions);
+          options.onMayHaveWritten?.();
+          return result;
         } catch (error) {
           if (signal?.aborted) throw error;
           if (error instanceof RequestNotSentError) {
@@ -286,6 +297,8 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
             throw notSent(error, options.approved === true);
           }
           if (!isLost(error)) throw error;
+          // The answer was lost: the write may have been made, whatever the resend finds.
+          options.onMayHaveWritten?.();
           first = error;
           break;
         }
@@ -303,7 +316,9 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
       let answered = first;
       for (let attempt = 0; ; attempt += 1) {
         try {
-          return await graphql.request(document, variables, requestOptions);
+          const result = await graphql.request(document, variables, requestOptions);
+          options.onMayHaveWritten?.();
+          return result;
         } catch (error) {
           if (signal?.aborted) throw error;
           // Not sent in time: the outcome is the one of what was sent before (a resend counts if it
