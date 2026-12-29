@@ -625,6 +625,22 @@ describe('GraphQL client', () => {
     }
   });
 
+  // AbortSignal.timeout takes whole milliseconds: a deadline with a fraction still sends the request.
+  it('sends a request whose deadline has a fraction of a millisecond', async () => {
+    const fetch = vi.fn(() => Promise.resolve(jsonResponse({ data: { programs: [] } })));
+    // A client timeout longer than what is left: the deadline's fraction is the timeout used.
+    const patient = createGraphQLClient({
+      url: 'https://api.test/graphql',
+      tokens: tokens(),
+      timeoutMs: 10_000,
+      fetch,
+    });
+    await expect(
+      patient.request(SearchProgramsDocument, vars, { answerBy: Date.now() + 1_020.25 }),
+    ).resolves.toEqual({ programs: [] });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   // The time a request takes to build (the body's serialisation) can use up what was left after the
   // token: the deadline is checked again just before the request is handed to fetch.
   it.each([

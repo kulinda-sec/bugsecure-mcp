@@ -99,3 +99,19 @@ describe('describeError, an addendum', () => {
     ).toBe('Refused.\n\nOnly this.');
   });
 });
+
+describe('BugSecureError, built by hand', () => {
+  // The exported class is a structural type too: a double with the fields it had before `addendum`
+  // compiles, as `addendum` is optional (the typecheck holds this test as much as the assertion).
+  it('accepts a hand-built error of the earlier shape', () => {
+    const double: BugSecureError = {
+      name: 'BugSecureError',
+      message: 'Broken.',
+      code: 'UPSTREAM_ERROR',
+      requiredScopes: [],
+      scopeMatch: 'all',
+      hint: 'Check it.',
+    };
+    expect(describeError(double, 'local')).toBe('Broken.\n\nCheck it.');
+  });
+});

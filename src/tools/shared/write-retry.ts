@@ -304,6 +304,16 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
         return graphql.request(document, variables, requestOptions);
       }
       const { signal } = requestOptions;
+      // An observer that throws never changes what the write answers: logged, and the answer stands.
+      const mayHaveWritten = (): void => {
+        try {
+          options.onMayHaveWritten?.();
+        } catch (error) {
+          options.logger.error('the observer of a write that may have been made failed', {
+            errorName: error instanceof Error ? error.name : typeof error,
+          });
+        }
+      };
       // The first send. One the client did not send at all is tried once more, under the same key,
       // after a moment (`NOT_SENT_RETRY_WAIT_MS`), when its cause may pass and time allows for the
       // wait and the try: the API ran nothing for it, so a second try costs nothing, and only if that is not
@@ -314,7 +324,7 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
       for (let tries = 0; ; tries += 1) {
         try {
           const result = await graphql.request(document, variables, requestOptions);
-          options.onMayHaveWritten?.();
+          mayHaveWritten();
           return result;
         } catch (error) {
           if (signal?.aborted) throw error;
@@ -333,7 +343,7 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
           }
           if (!isLost(error)) throw error;
           // The answer was lost: the write may have been made, whatever the resend finds.
-          options.onMayHaveWritten?.();
+          mayHaveWritten();
           first = error;
           break;
         }
@@ -352,7 +362,7 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
       for (let attempt = 0; ; attempt += 1) {
         try {
           const result = await graphql.request(document, variables, requestOptions);
-          options.onMayHaveWritten?.();
+          mayHaveWritten();
           return result;
         } catch (error) {
           if (signal?.aborted) throw error;

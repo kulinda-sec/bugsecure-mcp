@@ -763,6 +763,65 @@ describe('resendingLostWrites', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  // An embedder's observer that throws never changes what the write answers.
+  it('answers a write as it went when the observer of a write that may have been made throws', async () => {
+    const throwing = () => {
+      throw new Error('observer broke');
+    };
+    const written = resendingLostWrites(
+      createGraphQLClient({
+        url: 'https://api.test/graphql',
+        tokens: tokenSequence(['ok']),
+        timeoutMs: 1_000,
+        fetch: answered(),
+      }),
+      {
+        logger: silentLogger,
+        approved: true,
+        onMayHaveWritten: throwing,
+      },
+    );
+    await expect(written.request(AddReportCommentDocument, variables)).resolves.toEqual({
+      addReportComment: posted,
+    });
+    const lost = resendingLostWrites(
+      createGraphQLClient({
+        url: 'https://api.test/graphql',
+        tokens: tokenSequence(['ok']),
+        timeoutMs: 1_000,
+        fetch: vi.fn(() => Promise.resolve(new Response('<html>bad gateway</html>', { status: 502 }))),
+      }),
+      { logger: silentLogger, approved: true, onMayHaveWritten: throwing },
+    );
+    const error: unknown = await lost
+      .request(AddReportCommentDocument, variables, { answerBy: Date.now() + MIN_RESEND_MS + 300 })
+      .catch((e: unknown) => e);
+    expect((error as BugSecureError).hint).toBe(OUTCOME_UNKNOWN_HINT);
+  });
+
+  // A token provider that throws at once fails like one whose promise rejects: nothing was sent.
+  it('takes a token provider that throws at once for one that could not get a token', async () => {
+    let calls = 0;
+    const throwingAtOnce: AccessTokenProvider = {
+      getAccessToken: () => {
+        calls += 1;
+        throw new BugSecureError('UPSTREAM_UNAVAILABLE', 'Could not refresh the BugSecure session.');
+      },
+      invalidate: () => undefined,
+    };
+    const fetch = answered();
+    const error: unknown = await apiClient(throwingAtOnce, fetch)
+      .request(AddReportCommentDocument, variables, {
+        answerBy: Date.now() + NOT_SENT_RETRY_WAIT_MS + MIN_RESEND_MS + 300,
+      })
+      .catch((e: unknown) => e);
+    const text = describeError(error as BugSecureError, 'local');
+    expect(text).toContain('This attempt did not write this change');
+    expect(text).not.toContain('may still have been made');
+    expect(fetch).not.toHaveBeenCalled();
+    expect(calls).toBe(2);
+  });
+
   it('keeps the outcome unknown after a reset connection, which proves nothing', async () => {
     const fetch = vi.fn(() => Promise.reject(networkFailure('ECONNRESET')));
     const error: unknown = await apiClient(tokenSequence(['ok']), fetch)

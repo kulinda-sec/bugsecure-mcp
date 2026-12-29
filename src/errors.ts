@@ -47,7 +47,8 @@ export class BugSecureError extends Error {
   readonly requiredScopes: readonly Scope[];
   readonly scopeMatch: 'all' | 'any';
   readonly hint: string | undefined;
-  readonly addendum: string | undefined;
+  /** Optional, so a double built by hand with the earlier fields still compiles. */
+  readonly addendum?: string | undefined;
 
   constructor(code: ErrorCode, message: string, options: BugSecureErrorOptions = {}) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause });

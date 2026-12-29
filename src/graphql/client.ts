@@ -114,7 +114,8 @@ export const deadlineOf = (answerBy: number | undefined): number | undefined =>
 
 /** One request's timeout: the client's, shortened to what is left before the deadline (never under 1 ms). */
 const timeoutFor = (timeoutMs: number, answerBy: number | undefined): number =>
-  answerBy === undefined ? timeoutMs : Math.max(1, Math.min(timeoutMs, answerBy - Date.now()));
+  // Whole milliseconds: AbortSignal.timeout refuses a fraction.
+  answerBy === undefined ? timeoutMs : Math.max(1, Math.floor(Math.min(timeoutMs, answerBy - Date.now())));
 
 /**
  * A request the client did not send: its answer was due first (its access token came too late, or
@@ -215,8 +216,15 @@ export const createGraphQLClient = (options: GraphQLClientOptions): GraphQLClien
    */
   const accessToken = async (requestOptions: RequestOptions, tokenRefused: boolean): Promise<string> => {
     const { signal, answerBy } = requestOptions;
-    // A provider that cannot get a token fails before any request: said as a request not sent.
-    const token = options.tokens.getAccessToken(signal).catch((error: unknown) => {
+    // A provider that cannot get a token fails before any request: said as a request not sent,
+    // whether its promise rejects or it throws at once.
+    let asked: Promise<string>;
+    try {
+      asked = options.tokens.getAccessToken(signal);
+    } catch (error) {
+      asked = Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+    const token = asked.catch((error: unknown) => {
       if (error instanceof BugSecureError && !signal?.aborted)
         throw new RequestNotSentError(tokenRefused, error);
       throw error;
