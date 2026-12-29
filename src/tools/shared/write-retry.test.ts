@@ -1,3 +1,7 @@
+import { mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { describe, expect, it, vi } from 'vitest';
 
 import { fakeGraphQL, idempotentWrite } from '../../../test/helpers/fake-graphql.js';
@@ -9,6 +13,7 @@ import {
   RequestNotSentError,
 } from '../../graphql/client.js';
 import { mapGraphQLErrors } from '../../graphql/errors.js';
+import { credentialsLockPath, withCredentialsLock } from '../../auth/stdio/session.js';
 import { AddReportCommentDocument, GetReportRefDocument } from '../../graphql/generated.js';
 import { silentLogger } from '../../logger.js';
 import { withResponseNonce } from '../../untrusted.js';
@@ -531,6 +536,81 @@ describe('resendingLostWrites', () => {
         }
       },
     );
+  });
+
+  // The token's refresh needs the credentials lock. A lock that is only busy passes; a stale one
+  // carries its own recovery steps, which no second try would change, and which must reach the user.
+  describe('a credentials lock in the way of the token', () => {
+    const lockDir = (): string => mkdtempSync(join(tmpdir(), 'bsmcp-write-lock-'));
+    const lockedTokens = (dir: string) => {
+      let calls = 0;
+      const provider: AccessTokenProvider & { calls: () => number } = {
+        calls: () => calls,
+        getAccessToken: async () => {
+          calls += 1;
+          await withCredentialsLock(dir, () => Promise.resolve(), { timeoutMs: 50, pollMs: 10 });
+          return 't1';
+        },
+        invalidate: () => undefined,
+      };
+      return provider;
+    };
+    const stale = (path: string, owner: string): void => {
+      writeFileSync(path, owner);
+      const old = new Date(Date.now() - 60_000);
+      utimesSync(path, old, old);
+    };
+    const room = () => ({ answerBy: Date.now() + NOT_SENT_RETRY_WAIT_MS + MIN_RESEND_MS + 300 });
+
+    it.each([
+      [
+        'an abandoned guard (its owner is gone)',
+        (dir: string) => {
+          stale(`${credentialsLockPath(dir)}.break`, 'abandoned-guard\n');
+        },
+      ],
+      [
+        'a stale lock whose owner is still alive',
+        (dir: string) => {
+          vi.spyOn(process, 'kill').mockReturnValue(true);
+          stale(credentialsLockPath(dir), `${String(process.pid + 1)}:old-owner\n`);
+        },
+      ],
+    ])(
+      'keeps the recovery steps of %s, then what calling again does, with no second try',
+      async (_lock, make) => {
+        const dir = lockDir();
+        make(dir);
+        const tokens = lockedTokens(dir);
+        const fetch = answered();
+        const error: unknown = await apiClient(tokens, fetch)
+          .request(AddReportCommentDocument, variables, room())
+          .catch((e: unknown) => e);
+        const text = describeError(error as BugSecureError, 'local');
+        expect(text).toContain('This attempt did not write this change');
+        expect(text).toMatch(
+          new RegExp(`Stop all bugsecure-mcp processes[^\\n]*${NOT_SENT_HINT.slice(0, 40)}`),
+        );
+        expect(fetch).not.toHaveBeenCalled();
+        expect(tokens.calls()).toBe(1);
+      },
+    );
+
+    it('tries once more, after its wait, when the lock is only busy', async () => {
+      const dir = lockDir();
+      const holder = withCredentialsLock(dir, () => new Promise((resolve) => setTimeout(resolve, 300)));
+      await new Promise((resolve) => setTimeout(resolve, 30)); // the holder takes the lock
+      const tokens = lockedTokens(dir);
+      const fetch = answered();
+      await expect(
+        apiClient(tokens, fetch).request(AddReportCommentDocument, variables, room()),
+      ).resolves.toEqual({
+        addReportComment: posted,
+      });
+      await holder;
+      expect(tokens.calls()).toBe(2);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('says this attempt did not write the change when no access token could be had twice, sending nothing', async () => {

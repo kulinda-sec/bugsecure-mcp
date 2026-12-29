@@ -146,9 +146,19 @@ export const PASSING_TOKEN_FAILURES: ReadonlySet<ErrorCode> = new Set<ErrorCode>
 /**
  * Whether a write the client did not send may get out on a second try: its cause may pass (a token
  * provider's passing failure, or no connection: a name that did not resolve, a refused connection).
+ * A provider failure that carries instructions of its own (a stale credentials lock: stop every
+ * process, then remove it) does not pass by itself, whatever its code: only an ordinarily busy lock,
+ * which carries none, is worth a second try.
  */
 const mayPass = (error: RequestNotSentError): boolean =>
-  error.reason === 'no-connection' || (error.reason === 'no-token' && PASSING_TOKEN_FAILURES.has(error.code));
+  error.reason === 'no-connection' ||
+  (error.reason === 'no-token' &&
+    PASSING_TOKEN_FAILURES.has(error.code) &&
+    ownInstructions(error) === undefined);
+
+/** A token provider's own instructions for its failure, as it gave them (not the client's default). */
+const ownInstructions = (error: RequestNotSentError): string | undefined =>
+  error.reason === 'no-token' && error.cause instanceof BugSecureError ? error.cause.hint : undefined;
 
 /**
  * What to do after an approved write this attempt did not send. The approval the user gave is
