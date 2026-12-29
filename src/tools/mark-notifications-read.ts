@@ -65,6 +65,7 @@ export const markNotificationsRead = defineTool({
             requiredScopes: error.requiredScopes,
             scopeMatch: error.scopeMatch,
             ...(error.hint === undefined ? {} : { hint: error.hint }),
+            ...(error.addendum === undefined ? {} : { addendum: error.addendum }),
             cause: error,
           },
         );

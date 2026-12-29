@@ -19,10 +19,16 @@ import { certificate as issued, reportDetail } from '../../test/helpers/report-f
 import { SAMPLE_ARGS } from '../../test/helpers/sample-args.js';
 import { connectTools, type Harness, textOf } from '../../test/helpers/tool-harness.js';
 import { BugSecureError } from '../errors.js';
-import { type AccessTokenProvider, createGraphQLClient, RequestNotSentError } from '../graphql/client.js';
+import {
+  type AccessTokenProvider,
+  createGraphQLClient,
+  type GraphQLClient,
+  RequestNotSentError,
+} from '../graphql/client.js';
 import { mapGraphQLErrors } from '../graphql/errors.js';
 import { createLogger } from '../logger.js';
 import { GetGradeReviewStateDocument, GradeReportDocument } from '../graphql/generated.js';
+import { NOT_SENT_HINT } from './shared/write-retry.js';
 
 const ARGS = SAMPLE_ARGS.grade_report ?? {};
 /** A Critical on a node whose published baseline is Critical (priority 1): no deviation to justify. */
@@ -579,6 +585,92 @@ describe('grade_report', () => {
     expect(
       graphql.calls.filter((c) => c.operation === 'GradeReport').map((c) => c.variables.clientRequestId),
     ).toEqual([key, key]);
+  });
+
+  // The token provider cannot get a token for one operation, once, before any request leaves: what
+  // the API client then raises (the provider's code and message, marked as not sent).
+  const noTokenOnce = (inner: GraphQLClient, operation: string): GraphQLClient => {
+    let failed = false;
+    return {
+      request: (document, variables, options) => {
+        if (!failed && operationNameOf(document) === operation) {
+          failed = true;
+          return Promise.reject(
+            new RequestNotSentError(
+              false,
+              new BugSecureError(
+                'UPSTREAM_UNAVAILABLE',
+                'Could not obtain BugSecure API access for this connection.',
+              ),
+            ),
+          );
+        }
+        return inner.request(document, variables, options);
+      },
+    };
+  };
+
+  describe('when no access token could be had', () => {
+    // As for a write that ran out of time: the approval is unused, and the same call sends it at once.
+    it('says what calling again does after an approved grade, as for one that ran out of time', async () => {
+      const { graphql, approvals } = api(() => ({ adjudicateReport: certificate }));
+      harness = await connectTools({
+        graphql: noTokenOnce(graphql, 'GradeReport'),
+        grantedScopes: [...GRADER],
+        viewerId: 'triager-1',
+      });
+
+      const first = await harness.call('grade_report', ARGS);
+
+      expect(first.isError).toBe(true);
+      const text = textOf(first);
+      expect(text).toContain('This attempt did not write this change: Could not obtain BugSecure API access');
+      // The cause's own guidance, then what calling again does.
+      expect(text).toContain('could not be reached; retry shortly.');
+      expect(text).toContain(NOT_SENT_HINT);
+      expect(graphql.calls.filter((c) => c.operation === 'GradeReport')).toHaveLength(0);
+
+      const second = await harness.call('grade_report', ARGS);
+
+      expect(second.structuredContent).toEqual({ outcome: 'CERTIFICATE_ISSUED', certificate });
+      expect(harness.prompts).toHaveLength(1);
+      expect(approvals.created).toHaveLength(1);
+      expect(
+        graphql.calls.filter((c) => c.operation === 'GradeReport').map((c) => c.variables.clientRequestId),
+      ).toEqual([approvals.created[0]?.clientRequestId]);
+    });
+
+    it('gives the registration of an approval the provider’s guidance alone', async () => {
+      const { graphql, approvals } = api(() => ({ adjudicateReport: certificate }));
+      harness = await connectTools({
+        graphql: noTokenOnce(graphql, 'CreateAgentApproval'),
+        grantedScopes: [...GRADER],
+        viewerId: 'triager-1',
+      });
+
+      const result = await harness.call('grade_report', ARGS);
+
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toContain('Could not obtain BugSecure API access');
+      expect(textOf(result)).not.toContain(NOT_SENT_HINT);
+      expect(approvals.created).toHaveLength(0);
+      expect(harness.prompts).toHaveLength(0);
+    });
+
+    it('gives a read the provider’s guidance alone', async () => {
+      const { graphql } = api(() => ({ adjudicateReport: certificate }));
+      harness = await connectTools({
+        graphql: noTokenOnce(graphql, 'GetOrgReport'),
+        grantedScopes: [...GRADER],
+        viewerId: 'triager-1',
+      });
+
+      const result = await harness.call('get_org_report', { reportId: 'r1' });
+
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toContain('Could not obtain BugSecure API access');
+      expect(textOf(result)).not.toContain(NOT_SENT_HINT);
+    });
   });
 
   it('reports a grade the grid does not pay, without reading it back', async () => {

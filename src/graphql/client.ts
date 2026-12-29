@@ -134,6 +134,7 @@ export class RequestNotSentError extends BugSecureError {
             requiredScopes: providerFailure.requiredScopes,
             scopeMatch: providerFailure.scopeMatch,
             ...(providerFailure.hint === undefined ? {} : { hint: providerFailure.hint }),
+            ...(providerFailure.addendum === undefined ? {} : { addendum: providerFailure.addendum }),
             cause: providerFailure,
           },
     );

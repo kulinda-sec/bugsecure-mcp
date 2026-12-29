@@ -80,3 +80,22 @@ describe('describeError, insufficient scope', () => {
     expect(text).not.toContain('did not grant');
   });
 });
+
+describe('describeError, an addendum', () => {
+  it('is said after the hint, the code’s own or a specific one, never in its place', () => {
+    const expired = new BugSecureError('SESSION_EXPIRED', 'The BugSecure session has expired.', {
+      addendum: 'Then ask the user first.',
+    });
+    const text = describeError(expired, 'local');
+    expect(text).toMatch(/^The BugSecure session has expired\.\n\nAsk the user to run `[^`]+ login`/);
+    expect(text.endsWith('restart their MCP client. Then ask the user first.')).toBe(true);
+    const specific = new BugSecureError('UPSTREAM_ERROR', 'Broken.', {
+      hint: 'Check it.',
+      addendum: 'And this.',
+    });
+    expect(describeError(specific, 'hosted')).toBe('Broken.\n\nCheck it. And this.');
+    expect(
+      describeError(new BugSecureError('CONFLICT', 'Refused.', { addendum: 'Only this.' }), 'local'),
+    ).toBe('Refused.\n\nOnly this.');
+  });
+});

@@ -36,6 +36,8 @@ export interface BugSecureErrorOptions {
   readonly scopeMatch?: 'all' | 'any';
   /** A specific "what to do now" that replaces the code's generic hint. */
   readonly hint?: string;
+  /** Said after the hint, the code's own or a specific one: guidance that adds to it, not replaces it. */
+  readonly addendum?: string;
   readonly cause?: unknown;
 }
 
@@ -45,6 +47,7 @@ export class BugSecureError extends Error {
   readonly requiredScopes: readonly Scope[];
   readonly scopeMatch: 'all' | 'any';
   readonly hint: string | undefined;
+  readonly addendum: string | undefined;
 
   constructor(code: ErrorCode, message: string, options: BugSecureErrorOptions = {}) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause });
@@ -52,6 +55,7 @@ export class BugSecureError extends Error {
     this.requiredScopes = options.requiredScopes ?? [];
     this.scopeMatch = options.scopeMatch ?? 'all';
     this.hint = options.hint;
+    this.addendum = options.addendum;
   }
 }
 
@@ -215,6 +219,8 @@ export const describeError = (
   grantedScopes: ReadonlySet<Scope> = new Set(),
   withheldScopes: ReadonlySet<Scope> = new Set(),
 ): string => {
-  const h = hint(error, mode, grantedScopes, withheldScopes);
-  return h === undefined ? error.message : `${error.message}\n\n${h}`;
+  const guidance = [hint(error, mode, grantedScopes, withheldScopes), error.addendum]
+    .filter((part) => part !== undefined)
+    .join(' ');
+  return guidance === '' ? error.message : `${error.message}\n\n${guidance}`;
 };

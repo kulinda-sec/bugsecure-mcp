@@ -344,12 +344,11 @@ describe('resendingLostWrites', () => {
       invalidate: () => undefined,
     };
   };
-  const apiClient = (tokens: AccessTokenProvider, fetch: typeof globalThis.fetch) =>
+  /** Writes the user approved, as the framework sends them (`approved`), unless said otherwise. */
+  const apiClient = (tokens: AccessTokenProvider, fetch: typeof globalThis.fetch, approved = true) =>
     resendingLostWrites(
       createGraphQLClient({ url: 'https://api.test/graphql', tokens, timeoutMs: 1_000, fetch }),
-      {
-        logger: silentLogger,
-      },
+      { logger: silentLogger, approved },
     );
 
   it.each([
@@ -419,10 +418,27 @@ describe('resendingLostWrites', () => {
     expect(text).toContain(
       'This attempt did not write this change: Could not refresh the BugSecure session.',
     );
+    // The provider's own guidance on the cause, then, for an approved write, what calling again does.
+    expect(text).toContain('could not be reached; retry shortly. ' + NOT_SENT_HINT);
     expect(text).not.toContain('may still have been made');
     expect(text).not.toContain(OUTCOME_UNKNOWN_HINT);
     expect(fetch).not.toHaveBeenCalled();
     expect(tokens.calls()).toBe(1);
+  });
+
+  // Not a write the user approved (the registration of an approval): the cause's guidance alone.
+  it.each([
+    ['ran out of time', () => lateTokens((call) => call === 1)],
+    ['had no access token', () => failingTokens((call) => call === 1)],
+  ])('says nothing of an approval for a write not approved that %s', async (_why, tokens) => {
+    const fetch = vi.fn(() => Promise.resolve(new Response('', { status: 401 })));
+    const error: unknown = await apiClient(tokens(), fetch, false)
+      .request(AddReportCommentDocument, variables, { answerBy: Date.now() + 500 })
+      .catch((e: unknown) => e);
+    const text = describeError(error as BugSecureError, 'local');
+    expect(text).toContain('This attempt did not write this change');
+    expect(text).not.toContain(NOT_SENT_HINT);
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('keeps a lost write’s outcome unknown when no access token could be had for its resend', async () => {

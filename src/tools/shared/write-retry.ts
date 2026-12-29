@@ -36,7 +36,7 @@
  * answer was due) wrote nothing, and is reported as such, not as lost; a resend
  * it did not send leaves the first request's outcome unknown, as no resend does.
  */
-import { BugSecureError } from '../../errors.js';
+import { BugSecureError, type BugSecureErrorOptions } from '../../errors.js';
 import {
   deadlineOf,
   type GraphQLClient,
@@ -68,6 +68,12 @@ export interface WriteRetryOptions {
   readonly logger: Logger;
   /** Waits between IN_PROGRESS answers (default `IN_PROGRESS_DELAYS_MS`); tests shorten them. */
   readonly inProgressDelaysMs?: readonly number[];
+  /**
+   * The writes are ones the user approved: one this attempt did not send leaves its approval
+   * unused, and its answer says what calling again does (`approvedNotSent`). Not for the
+   * registration of an approval.
+   */
+  readonly approved?: boolean;
 }
 
 const isMutation = (query: string): boolean => /^\s*mutation\b/.test(query);
@@ -115,17 +121,37 @@ export const NOT_SENT_HINT =
   CHECK_BEFORE_REAPPROVING;
 
 /**
+ * The rule, stated once, for which not-sent answers carry NOT_SENT_HINT: every answer for a write
+ * the user approved that this attempt did not send, whatever stopped it (time ran out, no access
+ * token could be had, the framework would not start it), and none other: not the registration of
+ * an approval, not a read. It follows the cause's own guidance when the cause has one (the token
+ * provider's: sign in again, try later), and is the guidance otherwise.
+ */
+export const approvedNotSent = (causeGuidance: boolean): Pick<BugSecureErrorOptions, 'hint' | 'addendum'> =>
+  causeGuidance ? { addendum: NOT_SENT_HINT } : { hint: NOT_SENT_HINT };
+
+/**
  * The failure a write ends in when the API client did not send it: the API ran nothing for this
  * attempt. Said of this attempt and this change only, so it stays true for one part of several,
  * after others were written, and when another call made the same change with the same approval.
+ * Time ran out: the message says so, and an approved write's answer adds what calling again does.
+ * No access token could be had: the provider's own failure (code, guidance), not a lost answer.
  */
-const notSent = (cause: unknown): BugSecureError =>
-  new BugSecureError(
-    'CALL_DEADLINE',
-    'This attempt did not write this change: this call ran out of time before it could be sent to ' +
-      'BugSecure with a valid access token.',
-    { cause, hint: NOT_SENT_HINT },
-  );
+const notSent = (error: RequestNotSentError, approved: boolean): BugSecureError =>
+  error.reason === 'due'
+    ? new BugSecureError(
+        'CALL_DEADLINE',
+        'This attempt did not write this change: this call ran out of time before it could be sent to ' +
+          'BugSecure with a valid access token.',
+        { cause: error, ...(approved ? approvedNotSent(false) : {}) },
+      )
+    : new BugSecureError(error.code, `This attempt did not write this change: ${error.message}`, {
+        requiredScopes: error.requiredScopes,
+        scopeMatch: error.scopeMatch,
+        ...(error.hint === undefined ? {} : { hint: error.hint }),
+        cause: error,
+        ...(approved ? approvedNotSent(true) : {}),
+      });
 
 /**
  * What became of the one resend: none was made (no time), none could be sent (no access token could
@@ -141,18 +167,6 @@ const RESEND: Readonly<Record<Resend, string>> = {
   'token-refused':
     'one resend with the same idempotency key was refused for its access token, and could not be sent again',
 };
-
-/**
- * The failure a write ends in when no access token could be had for it: the provider's own failure
- * (code, hint), said as this attempt's, which sent nothing, not as an answer that was lost.
- */
-const noToken = (error: RequestNotSentError): BugSecureError =>
-  new BugSecureError(error.code, `This attempt did not write this change: ${error.message}`, {
-    requiredScopes: error.requiredScopes,
-    scopeMatch: error.scopeMatch,
-    ...(error.hint === undefined ? {} : { hint: error.hint }),
-    cause: error,
-  });
 
 /** The failure a write ends in when its request did not confirm it, and the resend did not either or could not be made. */
 const outcomeUnknown = (cause: unknown, resend: Resend): BugSecureError => {
@@ -191,7 +205,7 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
         return await graphql.request(document, variables, requestOptions);
       } catch (error) {
         if (error instanceof RequestNotSentError && !signal?.aborted)
-          throw error.reason === 'due' ? notSent(error) : noToken(error);
+          throw notSent(error, options.approved === true);
         if (!isLost(error) || signal?.aborted) throw error;
         first = error;
         if (timeLeft(requestOptions.answerBy) < MIN_RESEND_MS) {
