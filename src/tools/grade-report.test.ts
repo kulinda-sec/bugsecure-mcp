@@ -336,6 +336,33 @@ describe('grade_report', () => {
     });
   });
 
+  // The session failed between the write and the read-back: signing in again comes first, as the reads
+  // that settle the grade need it too, and the grade is still not to be sent again.
+  it.each([
+    ['SESSION_EXPIRED', 'The BugSecure session is no longer valid.'],
+    ['NOT_LOGGED_IN', 'bugsecure-mcp is not signed in to BugSecure.'],
+  ] as const)(
+    'keeps “sign in again” after a recorded grade whose read-back failed with %s',
+    async (code, said) => {
+      const { graphql } = api(() => ({ adjudicateReport: null }), {
+        GetGradeReviewState: () => {
+          throw new BugSecureError(code, said);
+        },
+      });
+      harness = await connectTools({ graphql, grantedScopes: [...GRADER], viewerId: 'triager-1' });
+
+      const text = textOf(await harness.call('grade_report', CRITICAL));
+
+      expect(text).toContain('The grade WAS recorded and issued no certificate');
+      expect(text).toContain(said);
+      expect(text).toMatch(
+        /Ask the user to run `[^`]+ login`[^\n]*\. Once signed in again, read the report with get_org_report/,
+      );
+      expect(text).toContain('list_org_certificates');
+      expect(text).toContain('do not retry the grade');
+    },
+  );
+
   it('says the grade WAS recorded when whether it awaits review cannot be read back', async () => {
     const unreadable: OperationHandler[] = [
       () => {

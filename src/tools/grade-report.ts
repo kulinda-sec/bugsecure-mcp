@@ -1,6 +1,6 @@
 import * as z from 'zod';
 
-import { BugSecureError } from '../errors.js';
+import { BugSecureError, type ErrorCode } from '../errors.js';
 import type { AdjudicationSide } from '../graphql/generated.js';
 import {
   GetGradeReviewStateDocument,
@@ -67,6 +67,9 @@ const THEN_CERTIFICATES =
   'before telling the user what is owed (if those reads fail too, the grade and any certificate are on the ' +
   'BugSecure website); do not retry the grade.';
 
+/** A failed session: the reads that settle a recorded grade need the user to sign in again first. */
+const SIGN_IN_AGAIN: ReadonlySet<ErrorCode> = new Set<ErrorCode>(['SESSION_EXPIRED', 'NOT_LOGGED_IN']);
+
 /** How a Critical's review ended, as said to the user: a lapsed one was reviewed by nobody. */
 const REVIEW_ENDED: Readonly<Record<(typeof REVIEW_OUTCOMES)[number], string>> = {
   CONFIRMED: 'BugSecure has already reviewed it and confirmed it',
@@ -88,21 +91,24 @@ const awaitsCriticalReview = async (
   context: Pick<ToolContext, 'graphql' | 'signal' | 'answerBy' | 'logger'>,
   reportId: string,
 ): Promise<boolean> => {
-  const unread = (cause?: unknown): BugSecureError =>
-    new BugSecureError(
-      'UPSTREAM_ERROR',
+  const unread = (cause?: unknown): BugSecureError => {
+    const recorded =
       'The grade WAS recorded and issued no certificate, but BugSecure did not say whether it awaits its ' +
-        'review: on a bug bounty programme an organisation’s Critical does; on a vulnerability disclosure ' +
-        'programme it is final.',
-      {
-        hint:
-          'Read the report with get_org_report. In its adjudication (the grade in force), ' +
-          'awaitingCriticalReview says whether it still awaits BugSecure’s review, criticalReview how that ' +
-          'review ended, and a supersedesId that another grade has replaced the one just recorded; ' +
-          THEN_CERTIFICATES,
+      'review: on a bug bounty programme an organisation’s Critical does; on a vulnerability disclosure ' +
+      'programme it is final.';
+    const reads =
+      'the report with get_org_report. In its adjudication (the grade in force), awaitingCriticalReview ' +
+      'says whether it still awaits BugSecure’s review, criticalReview how that review ended, and a ' +
+      `supersedesId that another grade has replaced the one just recorded; ${THEN_CERTIFICATES}`;
+    // The session failed: its own guidance (sign in again) comes first, then the reads it makes possible.
+    if (cause instanceof BugSecureError && SIGN_IN_AGAIN.has(cause.code))
+      return new BugSecureError(cause.code, `${recorded} ${cause.message}`, {
+        ...(cause.hint === undefined ? {} : { hint: cause.hint }),
+        addendum: `Once signed in again, read ${reads}`,
         cause,
-      },
-    );
+      });
+    return new BugSecureError('UPSTREAM_ERROR', recorded, { hint: `Read ${reads}`, cause });
+  };
   let answer: unknown;
   try {
     answer = await context.graphql.request(
