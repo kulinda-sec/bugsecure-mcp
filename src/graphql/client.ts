@@ -109,19 +109,26 @@ const timeoutFor = (timeoutMs: number, answerBy: number | undefined): number =>
 
 /**
  * A request the client did not send: its answer was due first (its access token came too late, or
- * the fresh one after the API refused the first), or no access token could be had at all (the token
- * provider failed: its own code, message and hint are kept). For a caller that reads only the code,
- * it is the timeout or the provider's failure it always was; a write's caller can tell from it that
- * the API ran nothing for this request (tools/shared/write-retry.ts): a refused token is refused
- * before anything runs.
+ * the fresh one after the API refused the first), no access token could be had at all (the token
+ * provider failed: its own code, message and hint are kept), or no connection to the API could be
+ * made (`NO_CONNECTION_CODES`). For a caller that reads only the code, it is the timeout or the
+ * failure it always was; a write's caller can tell from it that the API ran nothing for this
+ * request (tools/shared/write-retry.ts): a refused token is refused before anything runs.
  */
 export class RequestNotSentError extends BugSecureError {
   /** Whether it was sent once, and refused for its access token, before it could not be sent again. */
   readonly tokenRefused: boolean;
-  /** `due`: its answer was due before it could be sent; `no-token`: the token provider failed. */
-  readonly reason: 'due' | 'no-token';
+  /**
+   * `due`: its answer was due before it could be sent; `no-token`: the token provider failed;
+   * `no-connection`: no connection to the API could be made.
+   */
+  readonly reason: 'due' | 'no-token' | 'no-connection';
 
-  constructor(tokenRefused: boolean, providerFailure?: BugSecureError) {
+  constructor(
+    tokenRefused: boolean,
+    providerFailure?: BugSecureError,
+    reason: 'no-token' | 'no-connection' = 'no-token',
+  ) {
     super(
       providerFailure?.code ?? 'UPSTREAM_UNAVAILABLE',
       providerFailure?.message ??
@@ -137,7 +144,7 @@ export class RequestNotSentError extends BugSecureError {
             // in: the API itself was not reached), not the code's "could not be reached".
             ...(providerFailure.hint !== undefined
               ? { hint: providerFailure.hint }
-              : providerFailure.code === 'UPSTREAM_UNAVAILABLE'
+              : reason === 'no-token' && providerFailure.code === 'UPSTREAM_UNAVAILABLE'
                 ? { hint: SIGN_IN_FAILED_HINT }
                 : {}),
             ...(providerFailure.addendum === undefined ? {} : { addendum: providerFailure.addendum }),
@@ -145,9 +152,31 @@ export class RequestNotSentError extends BugSecureError {
           },
     );
     this.tokenRefused = tokenRefused;
-    this.reason = providerFailure === undefined ? 'due' : 'no-token';
+    this.reason = providerFailure === undefined ? 'due' : reason;
   }
 }
+
+/**
+ * Network failures that prove the request never left, by the code of the error Node's fetch gives
+ * as its cause. ENOTFOUND and EAI_AGAIN come from resolving the API's name (no address, or none for
+ * now): before any connection exists, and a connection already open is reused without a lookup.
+ * ECONNREFUSED comes from opening the connection (the peer answered with a reset): an open
+ * connection that is reset reports ECONNRESET instead. Left out, as they can come after the request
+ * was written: ECONNRESET, EPIPE, ETIMEDOUT, EHOSTUNREACH and ENETUNREACH (which can also end a
+ * connection already open), and undici's own codes, whose meaning may change with its version.
+ */
+const NO_CONNECTION_CODES: ReadonlySet<string> = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']);
+
+const codeOf = (error: unknown): unknown =>
+  typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
+
+/** Whether a failed fetch made no connection at all: its cause, or every address it tried, says so. */
+const noConnectionMade = (error: unknown): boolean => {
+  const cause = error instanceof Error ? error.cause : undefined;
+  if (cause instanceof AggregateError)
+    return cause.errors.length > 0 && cause.errors.every((e) => NO_CONNECTION_CODES.has(String(codeOf(e))));
+  return NO_CONNECTION_CODES.has(String(codeOf(cause)));
+};
 
 /** A token provider that could not get a token for now: signing in failed, the API was not reached. */
 export const SIGN_IN_FAILED_HINT =
@@ -224,6 +253,16 @@ export const createGraphQLClient = (options: GraphQLClientOptions): GraphQLClien
     try {
       return await fetchFn(options.url, init);
     } catch (error) {
+      if (!requestOptions.signal?.aborted && noConnectionMade(error))
+        throw new RequestNotSentError(
+          tokenRefused,
+          new BugSecureError(
+            'UPSTREAM_UNAVAILABLE',
+            'The BugSecure API could not be reached: no connection to it could be made.',
+            { cause: error },
+          ),
+          'no-connection',
+        );
       return mapNetworkError(error, requestOptions.signal, 'The BugSecure API');
     }
   };

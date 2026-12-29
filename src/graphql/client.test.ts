@@ -671,6 +671,44 @@ describe('GraphQL client', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  // What Node's fetch rejects with when the network fails: a TypeError whose cause carries the code.
+  const fetchFailed = (cause: unknown): typeof globalThis.fetch =>
+    vi.fn(() => Promise.reject(new TypeError('fetch failed', { cause })));
+  const systemError = (code: string): Error => Object.assign(new Error(`connect ${code}`), { code });
+
+  // Failures that prove no request left: the name did not resolve, or the connection was refused.
+  it.each([
+    ['ECONNREFUSED', systemError('ECONNREFUSED')],
+    ['ENOTFOUND', systemError('ENOTFOUND')],
+    ['EAI_AGAIN', systemError('EAI_AGAIN')],
+    [
+      'ECONNREFUSED on every address tried',
+      Object.assign(new AggregateError([systemError('ECONNREFUSED'), systemError('ECONNREFUSED')]), {
+        code: 'ECONNREFUSED',
+      }),
+    ],
+  ])('marks a request that could make no connection (%s) as not sent', async (_code, cause) => {
+    const error: unknown = await client(fetchFailed(cause))
+      .request(SearchProgramsDocument, vars)
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RequestNotSentError);
+    expect(error).toMatchObject({ code: 'UPSTREAM_UNAVAILABLE', reason: 'no-connection' });
+    expect((error as BugSecureError).message).toContain('could not be reached');
+  });
+
+  // Anything else may have come after the request was written: not said to be unsent.
+  it.each(['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'EHOSTUNREACH', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT'])(
+    'keeps a network failure that does not prove it (%s) a failure of a request that may have left',
+    async (code) => {
+      const error: unknown = await client(fetchFailed(systemError(code)))
+        .request(SearchProgramsDocument, vars)
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(BugSecureError);
+      expect(error).not.toBeInstanceOf(RequestNotSentError);
+      expect((error as BugSecureError).code).toBe('UPSTREAM_UNAVAILABLE');
+    },
+  );
+
   it('maps timeouts, network errors, oversized and garbage responses', async () => {
     const timeout = vi.fn(() => Promise.reject(new DOMException('t', 'TimeoutError')));
     expect(await codeOf(client(timeout).request(SearchProgramsDocument, vars))).toBe('UPSTREAM_UNAVAILABLE');

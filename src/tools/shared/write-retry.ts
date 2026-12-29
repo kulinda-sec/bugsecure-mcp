@@ -120,9 +120,12 @@ export const PASSING_TOKEN_FAILURES: ReadonlySet<ErrorCode> = new Set<ErrorCode>
   'CREDENTIALS_BUSY',
 ]);
 
-/** Whether a write the client did not send may get out on a second try: its cause may pass. */
+/**
+ * Whether a write the client did not send may get out on a second try: its cause may pass (a token
+ * provider's passing failure, or no connection: a name that did not resolve, a refused connection).
+ */
 const mayPass = (error: RequestNotSentError): boolean =>
-  error.reason === 'no-token' && PASSING_TOKEN_FAILURES.has(error.code);
+  error.reason === 'no-connection' || (error.reason === 'no-token' && PASSING_TOKEN_FAILURES.has(error.code));
 
 /**
  * What to do after an approved write this attempt did not send. The approval the user gave is
@@ -156,6 +159,7 @@ export const approvedNotSent = (
  * after others were written, and when another call made the same change with the same approval.
  * Time ran out: the message says so, and an approved write's answer adds what calling again does.
  * No access token could be had: the provider's own failure (code, guidance), not a lost answer.
+ * No connection could be made: the API could not be reached, and nothing went out.
  */
 const notSent = (error: RequestNotSentError, approved: boolean): BugSecureError =>
   error.reason === 'due'
@@ -167,8 +171,10 @@ const notSent = (error: RequestNotSentError, approved: boolean): BugSecureError 
       )
     : new BugSecureError(
         error.code,
-        'This attempt did not write this change: it could not get an access token for the BugSecure API, ' +
-          `so it was not sent. ${error.message}`,
+        error.reason === 'no-connection'
+          ? `This attempt did not write this change: ${error.message}`
+          : 'This attempt did not write this change: it could not get an access token for the BugSecure ' +
+              `API, so it was not sent. ${error.message}`,
         {
           requiredScopes: error.requiredScopes,
           scopeMatch: error.scopeMatch,
@@ -180,14 +186,14 @@ const notSent = (error: RequestNotSentError, approved: boolean): BugSecureError 
 
 /**
  * What became of the one resend: none was made (no time), none could be sent (no access token could
- * be had), one was answered without confirming the change, or one was refused for its access token
- * (running nothing) and could not be sent again.
+ * be had, or no connection made: its cause is named), one was answered without confirming the
+ * change, or one was refused for its access token (running nothing) and could not be sent again.
  */
-type Resend = 'none' | 'no-token' | 'unconfirmed' | 'token-refused';
+type Resend = 'none' | 'not-sent' | 'unconfirmed' | 'token-refused';
 
 const RESEND: Readonly<Record<Resend, string>> = {
   none: 'this call had no time left to resend it with the same idempotency key',
-  'no-token': 'its resend with the same idempotency key could not be sent',
+  'not-sent': 'its resend with the same idempotency key could not be sent',
   unconfirmed: 'one resend with the same idempotency key got no confirmation either',
   'token-refused':
     'one resend with the same idempotency key was refused for its access token, and could not be sent again',
@@ -282,10 +288,10 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
                 ? 'unconfirmed'
                 : error.tokenRefused
                   ? 'token-refused'
-                  : error.reason === 'no-token'
-                    ? 'no-token'
-                    : 'none';
-            throw outcomeUnknown(answered, resend, resend === 'no-token' ? error : undefined);
+                  : error.reason === 'due'
+                    ? 'none'
+                    : 'not-sent';
+            throw outcomeUnknown(answered, resend, resend === 'not-sent' ? error : undefined);
           }
           const code = error instanceof BugSecureError ? error.code : undefined;
           const inProgress = code === 'REQUEST_IN_PROGRESS';

@@ -509,6 +509,50 @@ describe('resendingLostWrites', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  // A refused connection proves nothing left: a second try is free, and if it fails the same way the
+  // write was not written. A reset connection proves nothing: its outcome stays unknown.
+  const networkFailure = (code: string) =>
+    new TypeError('fetch failed', { cause: Object.assign(new Error(`connect ${code}`), { code }) });
+
+  it('says this attempt did not write a change whose every connection was refused', async () => {
+    const fetch = vi.fn(() => Promise.reject(networkFailure('ECONNREFUSED')));
+    const error: unknown = await apiClient(tokenSequence(['ok']), fetch)
+      .request(AddReportCommentDocument, variables, { answerBy: Date.now() + MIN_RESEND_MS + 300 })
+      .catch((e: unknown) => e);
+    const text = describeError(error as BugSecureError, 'local');
+    expect(text).toContain('This attempt did not write this change: The BugSecure API could not be reached');
+    expect(text).toContain(NOT_SENT_HINT);
+    expect(text).not.toContain('may still have been made');
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('sends a write whose first connection was refused on a second try', async () => {
+    const fetch = vi
+      .fn()
+      .mockRejectedValueOnce(networkFailure('ECONNREFUSED'))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ data: { addReportComment: posted } }), {
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+    await expect(
+      apiClient(tokenSequence(['ok']), fetch).request(AddReportCommentDocument, variables, {
+        answerBy: Date.now() + MIN_RESEND_MS + 300,
+      }),
+    ).resolves.toEqual({ addReportComment: posted });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the outcome unknown after a reset connection, which proves nothing', async () => {
+    const fetch = vi.fn(() => Promise.reject(networkFailure('ECONNRESET')));
+    const error: unknown = await apiClient(tokenSequence(['ok']), fetch)
+      .request(AddReportCommentDocument, variables, { answerBy: Date.now() + MIN_RESEND_MS + 300 })
+      .catch((e: unknown) => e);
+    expect((error as BugSecureError).hint).toBe(OUTCOME_UNKNOWN_HINT);
+    expect((error as BugSecureError).message).toContain('The first request may still have been made.');
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps a lost write’s outcome unknown when no access token could be had for its resend', async () => {
     const tokens = failingTokens((call) => call === 2);
     const fetch = vi.fn(() => Promise.resolve(new Response('<html>bad gateway</html>', { status: 502 })));
