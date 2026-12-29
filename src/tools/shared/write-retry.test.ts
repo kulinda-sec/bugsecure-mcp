@@ -506,11 +506,30 @@ describe('resendingLostWrites', () => {
       'The request failed: The BugSecure API returned an unreadable response (HTTP 502).',
     );
     expect((error as BugSecureError).message).toContain(
-      'its resend with the same idempotency key could not be sent',
+      'its resend with the same idempotency key could not be sent: Could not refresh the BugSecure session.',
     );
     expect((error as BugSecureError).message).not.toContain('no time left');
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(tokens.calls()).toBe(2);
+  });
+
+  // The cause of a resend that could not be sent is named, with its own guidance (sign in again): the
+  // read tools that check the outcome need it first.
+  it('names why a lost write’s resend could not be sent, and what to do first, keeping the outcome unknown', async () => {
+    const tokens = tokenSequence(['ok', 'SESSION_EXPIRED']);
+    const fetch = vi.fn(() => Promise.resolve(new Response('<html>bad gateway</html>', { status: 502 })));
+    const error: unknown = await apiClient(tokens, fetch)
+      .request(AddReportCommentDocument, variables, { answerBy: Date.now() + MIN_RESEND_MS + 300 })
+      .catch((e: unknown) => e);
+    expect((error as BugSecureError).code).toBe('SESSION_EXPIRED');
+    expect((error as BugSecureError).message).toContain(
+      'its resend with the same idempotency key could not be sent: The BugSecure session has expired or was revoked.',
+    );
+    expect((error as BugSecureError).message).toContain('The first request may still have been made.');
+    const text = describeError(error as BugSecureError, 'local');
+    expect(text).toMatch(/Ask the user to run `[^`]+ login`[^\n]*\. The change may already have been made\./);
+    expect(text).toContain(OUTCOME_UNKNOWN_HINT);
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it('keeps a lost write’s outcome unknown when its resend could not be sent in time, without claiming a resend', async () => {

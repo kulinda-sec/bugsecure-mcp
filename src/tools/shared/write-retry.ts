@@ -178,14 +178,19 @@ type Resend = 'none' | 'no-token' | 'unconfirmed' | 'token-refused';
 
 const RESEND: Readonly<Record<Resend, string>> = {
   none: 'this call had no time left to resend it with the same idempotency key',
-  'no-token': 'its resend with the same idempotency key could not be sent, as no access token could be had',
+  'no-token': 'its resend with the same idempotency key could not be sent',
   unconfirmed: 'one resend with the same idempotency key got no confirmation either',
   'token-refused':
     'one resend with the same idempotency key was refused for its access token, and could not be sent again',
 };
 
-/** The failure a write ends in when its request did not confirm it, and the resend did not either or could not be made. */
-const outcomeUnknown = (cause: unknown, resend: Resend): BugSecureError => {
+/**
+ * The failure a write ends in when its request did not confirm it, and the resend did not either or
+ * could not be made. `unsent`: why the resend could not be sent for want of an access token, named,
+ * and when it will not pass by itself (the session expired, not signed in) its own guidance comes
+ * first, as the read tools that check the outcome need it too; the outcome stays unknown.
+ */
+const outcomeUnknown = (cause: unknown, resend: Resend, unsent?: RequestNotSentError): BugSecureError => {
   // BugSecureError messages are safe to show (upstream text is already fenced).
   // Raw errors may contain secrets. Keep the resend's hint out: advice to retry
   // or approve again is unsafe until the first request's outcome is checked.
@@ -194,13 +199,20 @@ const outcomeUnknown = (cause: unknown, resend: Resend): BugSecureError => {
     cause instanceof BugSecureError
       ? `The ${resend === 'unconfirmed' ? 'resend' : 'request'} failed: ${cause.message}\n\n`
       : '';
-  return new BugSecureError(
-    'UPSTREAM_UNAVAILABLE',
+  const why = unsent === undefined ? '' : `: ${unsent.message}`;
+  const message =
     detail +
-      'BugSecure did not confirm this change (the request was sent, then its answer was lost or was an ' +
-      `error on BugSecure’s side, and ${RESEND[resend]}). The first request may still have been made.`,
-    { hint: OUTCOME_UNKNOWN_HINT, cause },
-  );
+    'BugSecure did not confirm this change (the request was sent, then its answer was lost or was an ' +
+    `error on BugSecure’s side, and ${RESEND[resend]}${why}). The first request may still have been made.`;
+  if (unsent !== undefined && !mayPass(unsent))
+    return new BugSecureError(unsent.code, message, {
+      requiredScopes: unsent.requiredScopes,
+      scopeMatch: unsent.scopeMatch,
+      ...(unsent.hint === undefined ? {} : { hint: unsent.hint }),
+      addendum: OUTCOME_UNKNOWN_HINT,
+      cause,
+    });
+  return new BugSecureError('UPSTREAM_UNAVAILABLE', message, { hint: OUTCOME_UNKNOWN_HINT, cause });
 };
 
 /** `graphql`, with each write resent once, under the same key, when its answer was lost. */
@@ -264,7 +276,7 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
                   : error.reason === 'no-token'
                     ? 'no-token'
                     : 'none';
-            throw outcomeUnknown(answered, resend);
+            throw outcomeUnknown(answered, resend, resend === 'no-token' ? error : undefined);
           }
           const code = error instanceof BugSecureError ? error.code : undefined;
           const inProgress = code === 'REQUEST_IN_PROGRESS';
