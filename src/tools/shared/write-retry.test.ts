@@ -18,11 +18,15 @@ import { AddReportCommentDocument, GetReportRefDocument } from '../../graphql/ge
 import { silentLogger } from '../../logger.js';
 import { withResponseNonce } from '../../untrusted.js';
 import {
+  ASK_AGAIN_HINT,
   MIN_RESEND_MS,
+  NOT_ASKED,
   NOT_SENT_HINT,
   NOT_SENT_RETRY_WAIT_MS,
   OUTCOME_UNKNOWN_HINT,
+  REGISTRATION_UNKNOWN_HINT,
   resendingLostWrites,
+  type WriteSubject,
 } from './write-retry.js';
 
 const posted = { id: 'c9', reportId: 'r1', isInternal: false, createdAt: '2026-09-21T10:00:00.000Z' };
@@ -1096,5 +1100,160 @@ describe('resendingLostWrites', () => {
     waiting.abort(new Error('cancelled'));
     await expect(pending).rejects.toThrow('cancelled');
     expect(graphql.calls).toHaveLength(2);
+  });
+  // What a write is said to have done, by what it is: a registration (the request for the user's
+  // approval) changes nothing, so it never says a change may have been made, nor that nothing was
+  // sent when a try went out and was refused for its access token.
+  describe('a registration’s answers against a change’s', () => {
+    const lostTwice = (subject: WriteSubject) => {
+      const write = idempotentWrite(() => ({ addReportComment: posted }), { drop: 5 });
+      return {
+        sent: () => write.writes(),
+        resending: resendingLostWrites(fakeGraphQL({ AddReportComment: write }), {
+          logger: silentLogger,
+          subject,
+        }),
+      };
+    };
+    /** Sent once, refused for its token (a 401), and no fresh token to be had. */
+    const refusedForItsToken = (
+      subject: WriteSubject,
+      tokens: AccessTokenProvider = tokenSequence(['ok', 'SESSION_EXPIRED']),
+    ) => {
+      const fetch = vi.fn(() => Promise.resolve(new Response('', { status: 401 })));
+      return {
+        sent: () => fetch.mock.calls.length,
+        resending: resendingLostWrites(
+          createGraphQLClient({ url: 'https://api.test/graphql', tokens, timeoutMs: 1_000, fetch }),
+          { logger: silentLogger, subject },
+        ),
+      };
+    };
+    const errorOf = async (resending: ReturnType<typeof resendingLostWrites>, left = 5_000) => {
+      const error: unknown = await resending
+        .request(AddReportCommentDocument, variables, { answerBy: Date.now() + left })
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(BugSecureError);
+      return error as BugSecureError;
+    };
+    const lostTwiceSaid =
+      '(the request was sent, then its answer was lost or was an error on BugSecure’s side, and one resend ' +
+      'with the same idempotency key got no confirmation either).';
+
+    it('a change whose answer was lost twice may have been made: checked before anything else', async () => {
+      const { resending, sent } = lostTwice('change');
+      const error = await errorOf(resending);
+      expect(error.message).toContain(`BugSecure did not confirm this change ${lostTwiceSaid}`);
+      expect(error.message).toMatch(/The first request may still have been made\.$/);
+      expect(error.hint).toBe(OUTCOME_UNKNOWN_HINT);
+      expect(sent()).toBe(1);
+    });
+
+    it('a registration whose answer was lost twice may have been registered: nothing was changed', async () => {
+      const { resending, sent } = lostTwice('registration');
+      const error = await errorOf(resending);
+      expect(error.code).toBe('UPSTREAM_UNAVAILABLE');
+      expect(error.message).toMatch(
+        new RegExp(
+          `BugSecure did not confirm the request for the user’s approval \\(.*\\)\\. It may have been ` +
+            'registered, but nothing was changed, and this call did not ask the user\\.$',
+        ),
+      );
+      expect(error.message).toContain(lostTwiceSaid);
+      expect(error.hint).toBe(REGISTRATION_UNKNOWN_HINT);
+      const text = describeError(error, 'local');
+      expect(text).not.toContain('this change');
+      expect(text).not.toContain('may already have been made');
+      expect(text).not.toContain('may still have been made');
+      expect(sent()).toBe(1);
+    });
+
+    it('a registration whose resend could not be signed in keeps the sign-in guidance, then its own', async () => {
+      const fetch = vi.fn(() => Promise.resolve(new Response('<html>bad gateway</html>', { status: 502 })));
+      const resending = resendingLostWrites(
+        createGraphQLClient({
+          url: 'https://api.test/graphql',
+          tokens: tokenSequence(['ok', 'SESSION_EXPIRED']),
+          timeoutMs: 1_000,
+          fetch,
+        }),
+        { logger: silentLogger, subject: 'registration' },
+      );
+      const error = await errorOf(resending);
+      expect(error.code).toBe('SESSION_EXPIRED');
+      expect(error.message).toMatch(
+        /It may have been registered, but nothing was changed, and this call did not ask the user\.$/,
+      );
+      expect(error.addendum).toBe(REGISTRATION_UNKNOWN_HINT);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('a change refused for its token and not sent again: this attempt did not write it', async () => {
+      const { resending, sent } = refusedForItsToken('change');
+      const error = await errorOf(resending);
+      expect(error.code).toBe('SESSION_EXPIRED');
+      expect(error.message).toBe(
+        'This attempt did not write this change: the BugSecure API refused its access token, and no fresh ' +
+          'one could be had to send it again. The BugSecure session has expired or was revoked.',
+      );
+      expect(sent()).toBe(1);
+    });
+
+    it('a registration refused for its token and not sent again says so: the user was not asked', async () => {
+      const { resending, sent } = refusedForItsToken('registration');
+      const error = await errorOf(resending);
+      expect(error.code).toBe('SESSION_EXPIRED');
+      expect(error.message).toBe(
+        'The request for the user’s approval was refused for its access token, and no fresh one could be ' +
+          'had to send it again: the user was not asked to approve anything. The BugSecure session has ' +
+          'expired or was revoked.',
+      );
+      expect(error.message).not.toContain(NOT_ASKED);
+      expect(sent()).toBe(1);
+    });
+
+    it('a registration refused for its token, then out of time, says so: the user was not asked', async () => {
+      const { resending, sent } = refusedForItsToken(
+        'registration',
+        lateTokens((call) => call === 2),
+      );
+      const error = await errorOf(resending, 500);
+      expect(error.code).toBe('CALL_DEADLINE');
+      expect(error.message).toBe(
+        'The request for the user’s approval was refused for its access token, and this call ran out of ' +
+          'time before it could be sent again with a fresh one: the user was not asked to approve anything.',
+      );
+      expect(error.hint).toBe(ASK_AGAIN_HINT);
+      expect(sent()).toBe(1);
+    });
+
+    it.each([
+      [
+        'out of time',
+        () => lateTokens((call) => call === 1),
+        'CALL_DEADLINE',
+        `${NOT_ASKED}: this call ran out of time before the request for their approval could be sent to ` +
+          'BugSecure with a valid access token.',
+        ASK_AGAIN_HINT,
+      ],
+      [
+        'without a token',
+        () => tokenSequence(['SESSION_EXPIRED']),
+        'SESSION_EXPIRED',
+        `${NOT_ASKED}: no access token for the BugSecure API could be had to send the request for their ` +
+          'approval. The BugSecure session has expired or was revoked.',
+        undefined,
+      ],
+    ] as const)(
+      'a registration not sent (%s): nothing was sent, the user was not asked',
+      async (_how, tokens, code, said, hint) => {
+        const { resending, sent } = refusedForItsToken('registration', tokens());
+        const error = await errorOf(resending, 500);
+        expect(error.code).toBe(code);
+        expect(error.message).toBe(said);
+        expect(error.hint).toBe(hint);
+        expect(sent()).toBe(0);
+      },
+    );
   });
 });

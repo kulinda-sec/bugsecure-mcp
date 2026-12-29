@@ -68,10 +68,39 @@ const timeLeft = (answerBy: number | undefined): number => {
   return due === undefined ? Number.POSITIVE_INFINITY : due - Date.now();
 };
 
-/** What to do when a write's outcome is unknown. */
+/** What to do when a change's outcome is unknown. */
 export const OUTCOME_UNKNOWN_HINT =
   'The change may already have been made. Do not retry it, and do not ask the user to approve it again ' +
   `yet: ${CHECK_BEFORE_REAPPROVING}`;
+
+/**
+ * What a write is, for the answers it ends in when this attempt did not settle it. The rule, stated
+ * once, of what each is said to have done:
+ * - `change` (the default): a write the tool makes on BugSecure. Not sent: this attempt did not
+ *   write it. Sent, and its outcome unknown: it may have been made, so it is checked with the read
+ *   tool before it is retried or approved again (`OUTCOME_UNKNOWN_HINT`).
+ * - `registration`: the request for the user’s approval of a change (src/tools/approval.ts). It
+ *   changes nothing on BugSecure: only the user’s decision on it lets the change go out. Not sent:
+ *   nothing was sent, and the user was not asked (`NOT_ASKED`); sent, refused for its access token
+ *   (nothing ran), and not sent again: it says so, and that the user was not asked. Sent, and its
+ *   outcome unknown: the request may have been registered, but nothing was changed and this call did
+ *   not ask the user, and calling again finds it or registers it, then asks the user once
+ *   (`REGISTRATION_UNKNOWN_HINT`).
+ */
+export type WriteSubject = 'change' | 'registration';
+
+/** How a registration that was not sent is said: nothing of it happened. */
+export const NOT_ASKED = 'Nothing was sent, and the user was not asked to approve anything';
+
+/** What to do after a registration that was not sent in time. */
+export const ASK_AGAIN_HINT =
+  'Call the tool again with the same arguments if the user still wants the change: BugSecure then asks them to approve it.';
+
+/** What to do when a registration's outcome is unknown. */
+export const REGISTRATION_UNKNOWN_HINT =
+  'Call the tool again with the same arguments if the user still wants the change: it finds the request ' +
+  'if BugSecure registered it, or registers it, and asks them once (one they approved meanwhile under ' +
+  'BugSecure → Settings → Agent approvals sends the change at once).';
 
 export interface WriteRetryOptions {
   readonly logger: Logger;
@@ -92,11 +121,8 @@ export interface WriteRetryOptions {
    * a 401 that would have it retried under a new approval).
    */
   readonly onMayHaveWritten?: (() => void) | undefined;
-  /**
-   * How a write that is not a change the user approved (the registration of an approval) is said
-   * when this attempt did not send it: the lead before its cause, and what to do when time ran out.
-   */
-  readonly unsent?: { readonly lead: string; readonly hint: string } | undefined;
+  /** What the writes are, for their answers (default `change`): see `WriteSubject`. */
+  readonly subject?: WriteSubject | undefined;
 }
 
 const isMutation = (query: string): boolean => /^\s*mutation\b/.test(query);
@@ -186,8 +212,12 @@ export const approvedNotSent = (
 ): Pick<BugSecureErrorOptions, 'hint' | 'addendum'> =>
   cause?.reason === 'no-token' && !mayPass(cause) ? { addendum: NOT_SENT_HINT } : { hint: NOT_SENT_HINT };
 
-/** Why a write was not sent, said before the cause's message: first try, and after a refused token. */
-const NOT_SENT_HOW: Readonly<Record<'no-token' | 'no-connection', readonly [string, string]>> = {
+/** Why a change was not sent, said before the cause's message: first try, and after a refused token. */
+const CHANGE_NOT_SENT: Readonly<Record<RequestNotSentError['reason'], readonly [string, string]>> = {
+  due: [
+    'this call ran out of time before it could be sent to BugSecure with a valid access token.',
+    'this call ran out of time before it could be sent to BugSecure with a valid access token.',
+  ],
   'no-token': [
     'it could not get an access token for the BugSecure API, so it was not sent. ',
     'the BugSecure API refused its access token, and no fresh one could be had to send it again. ',
@@ -196,6 +226,30 @@ const NOT_SENT_HOW: Readonly<Record<'no-token' | 'no-connection', readonly [stri
     '',
     'the BugSecure API refused its access token, and it could not be reached again to send it with a fresh one. ',
   ],
+};
+
+/** The same of a registration: after `NOT_ASKED` (first try), or after it was refused for its token. */
+const REGISTRATION_NOT_SENT: Readonly<Record<RequestNotSentError['reason'], readonly [string, string]>> = {
+  due: [
+    'this call ran out of time before the request for their approval could be sent to BugSecure with a valid access token.',
+    'this call ran out of time before it could be sent again with a fresh one',
+  ],
+  'no-token': [
+    'no access token for the BugSecure API could be had to send the request for their approval. ',
+    'no fresh one could be had to send it again',
+  ],
+  'no-connection': ['', 'the BugSecure API could not be reached again to send it with a fresh one'],
+};
+
+/** What a write not sent is said to be, by what it is (`WriteSubject`); the cause's message follows. */
+const notSentMessage = (error: RequestNotSentError, subject: WriteSubject, refused: boolean): string => {
+  const cause = error.reason === 'due' ? '' : error.message;
+  if (subject === 'change')
+    return `This attempt did not write this change: ${CHANGE_NOT_SENT[error.reason][refused ? 1 : 0]}${cause}`;
+  return refused
+    ? `The request for the user’s approval was refused for its access token, and ${REGISTRATION_NOT_SENT[error.reason][1]}: ` +
+        `the user was not asked to approve anything.${cause === '' ? '' : ` ${cause}`}`
+    : `${NOT_ASKED}: ${REGISTRATION_NOT_SENT[error.reason][0]}${cause}`;
 };
 
 /**
@@ -207,35 +261,28 @@ const NOT_SENT_HOW: Readonly<Record<'no-token' | 'no-connection', readonly [stri
  * No connection could be made: the API could not be reached, and ran nothing for it. After a request
  * refused for its access token (a 401: it went out, and nothing ran), it says so: it could not be
  * sent again, not that it was never sent. `refused`: whether any try of this write was refused so,
- * as a later try that could not be sent does not undo what an earlier one met.
+ * as a later try that could not be sent does not undo what an earlier one met. A registration says
+ * the same of itself (`WriteSubject`).
  */
 const notSent = (
   error: RequestNotSentError,
   approved: boolean,
-  unsent: WriteRetryOptions['unsent'],
+  subject: WriteSubject,
   refused = error.tokenRefused,
 ): BugSecureError => {
-  const lead = unsent?.lead ?? 'This attempt did not write this change';
+  const message = notSentMessage(error, subject, refused);
   return error.reason === 'due'
-    ? new BugSecureError(
-        'CALL_DEADLINE',
-        `${lead}: this call ran out of time before it could be sent to BugSecure with a valid access token.`,
-        {
-          cause: error,
-          ...(approved ? approvedNotSent(error) : unsent === undefined ? {} : { hint: unsent.hint }),
-        },
-      )
-    : new BugSecureError(
-        error.code,
-        `${lead}: ${NOT_SENT_HOW[error.reason][refused ? 1 : 0]}${error.message}`,
-        {
-          requiredScopes: error.requiredScopes,
-          scopeMatch: error.scopeMatch,
-          ...(error.hint === undefined ? {} : { hint: error.hint }),
-          cause: error,
-          ...(approved ? approvedNotSent(error) : {}),
-        },
-      );
+    ? new BugSecureError('CALL_DEADLINE', message, {
+        cause: error,
+        ...(approved ? approvedNotSent(error) : subject === 'registration' ? { hint: ASK_AGAIN_HINT } : {}),
+      })
+    : new BugSecureError(error.code, message, {
+        requiredScopes: error.requiredScopes,
+        scopeMatch: error.scopeMatch,
+        ...(error.hint === undefined ? {} : { hint: error.hint }),
+        cause: error,
+        ...(approved ? approvedNotSent(error) : {}),
+      });
 };
 
 /**
@@ -258,9 +305,15 @@ const RESEND: Readonly<Record<Resend, string>> = {
  * could not be made. `unsent`: why the resend, or asking again, could not be sent (no access token,
  * no connection), named however far the resend got, and when it will not pass by itself (the
  * session expired, not signed in) its own guidance comes first, as the read tools that check the
- * outcome need it too; the outcome stays unknown.
+ * outcome need it too; the outcome stays unknown. What it may have done is said by what it is
+ * (`WriteSubject`).
  */
-const outcomeUnknown = (cause: unknown, resend: Resend, unsent?: RequestNotSentError): BugSecureError => {
+const outcomeUnknown = (
+  cause: unknown,
+  resend: Resend,
+  subject: WriteSubject,
+  unsent?: RequestNotSentError,
+): BugSecureError => {
   // BugSecureError messages are safe to show (upstream text is already fenced).
   // Raw errors may contain secrets. Keep the resend's hint out: advice to retry
   // or approve again is unsafe until the first request's outcome is checked.
@@ -276,24 +329,31 @@ const outcomeUnknown = (cause: unknown, resend: Resend, unsent?: RequestNotSentE
       : resend === 'unconfirmed'
         ? `, and asking again could not be sent: ${unsent.message}`
         : `: ${unsent.message}`;
+  const registration = subject === 'registration';
   const message =
     detail +
-    'BugSecure did not confirm this change (the request was sent, then its answer was lost or was an ' +
-    `error on BugSecure’s side, and ${RESEND[resend]}${why}). The first request may still have been made.`;
+    `BugSecure did not confirm ${registration ? 'the request for the user’s approval' : 'this change'} (the ` +
+    'request was sent, then its answer was lost or was an error on BugSecure’s side, and ' +
+    `${RESEND[resend]}${why}). ` +
+    (registration
+      ? 'It may have been registered, but nothing was changed, and this call did not ask the user.'
+      : 'The first request may still have been made.');
+  const instead = registration ? REGISTRATION_UNKNOWN_HINT : OUTCOME_UNKNOWN_HINT;
   if (unsent !== undefined && !mayPass(unsent))
     return new BugSecureError(unsent.code, message, {
       requiredScopes: unsent.requiredScopes,
       scopeMatch: unsent.scopeMatch,
       ...(unsent.hint === undefined ? {} : { hint: unsent.hint }),
-      addendum: OUTCOME_UNKNOWN_HINT,
+      addendum: instead,
       cause,
     });
-  return new BugSecureError('UPSTREAM_UNAVAILABLE', message, { hint: OUTCOME_UNKNOWN_HINT, cause });
+  return new BugSecureError('UPSTREAM_UNAVAILABLE', message, { hint: instead, cause });
 };
 
 /** `graphql`, with each write resent once, under the same key, when its answer was lost. */
 export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryOptions): GraphQLClient => {
   const delays = options.inProgressDelaysMs ?? IN_PROGRESS_DELAYS_MS;
+  const subject = options.subject ?? 'change';
   return {
     async request<TResult, TVariables>(
       document: TypedDocument<TResult, TVariables>,
@@ -339,7 +399,7 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
               await wait(NOT_SENT_RETRY_WAIT_MS, signal);
               continue;
             }
-            throw notSent(error, options.approved === true, options.unsent, refused);
+            throw notSent(error, options.approved === true, subject, refused);
           }
           if (!isLost(error)) throw error;
           // The answer was lost: the write may have been made, whatever the resend finds.
@@ -351,7 +411,7 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
       // A request left: from here on, a failure leaves the outcome unknown.
       if (timeLeft(requestOptions.answerBy) < MIN_RESEND_MS) {
         options.logger.info('write answer lost; no time left in this call for the resend');
-        throw outcomeUnknown(first, 'none');
+        throw outcomeUnknown(first, 'none', subject);
       }
       options.logger.info('write answer lost; resending once with the same idempotency key');
       // The one resend. IN_PROGRESS means the API holds the key for a request still
@@ -378,7 +438,7 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
                     ? 'none'
                     : 'not-sent';
             // A failure of the token provider or of the connection is named, whatever the label.
-            throw outcomeUnknown(answered, resend, error.reason === 'due' ? undefined : error);
+            throw outcomeUnknown(answered, resend, subject, error.reason === 'due' ? undefined : error);
           }
           const code = error instanceof BugSecureError ? error.code : undefined;
           const inProgress = code === 'REQUEST_IN_PROGRESS';
@@ -394,7 +454,7 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
           }
           // A refusal may precede the key lookup, or come from reading a committed
           // result. Neither establishes that the first request did not commit.
-          throw outcomeUnknown(error, 'unconfirmed');
+          throw outcomeUnknown(error, 'unconfirmed', subject);
         }
       }
     },

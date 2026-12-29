@@ -78,7 +78,7 @@ import type { Logger } from '../logger.js';
 import { validateReviewUrl, webOrigin } from './approval-url.js';
 import type { Parts, WritePayload } from './define-tool.js';
 import { CHECK_BEFORE_REAPPROVING } from './shared/request-id.js';
-import { resendingLostWrites } from './shared/write-retry.js';
+import { ASK_AGAIN_HINT, NOT_ASKED, resendingLostWrites } from './shared/write-retry.js';
 
 /** Key of our single entry in `inputRequests` / `inputResponses`. */
 export const APPROVAL_INPUT_KEY = 'approval';
@@ -299,11 +299,6 @@ export const CONSUMED_MESSAGE =
 export const MISMATCH_MESSAGE =
   'Nothing was sent: the approval BugSecure holds does not match this request. If the user still wants ' +
   'the change, call this tool again.';
-
-/** How an approval that could not be looked up or registered in time is said: nothing of it happened. */
-const NOT_ASKED = 'Nothing was sent, and the user was not asked to approve anything';
-const ASK_AGAIN_HINT =
-  'Call the tool again with the same arguments if the user still wants the change: BugSecure then asks them to approve it.';
 
 export const UNKNOWN_STATUS_MESSAGE =
   'Nothing was sent: BugSecure reported a decision state this version of bugsecure-mcp does not know. ' +
@@ -580,10 +575,10 @@ export class ApprovalGate {
     // A registration whose answer was lost is resent once under the same key: the API answers
     // a duplicate key with the same approval (./shared/write-retry.ts).
     // Bounded by the call's deadline, as the write is: an approval is never registered for a call
-    // that has already answered, and one not registered in time is said as a registration.
+    // that has already answered. Its answers are a registration's, not a change's (`WriteSubject`).
     const { createAgentApproval } = await resendingLostWrites(call.graphql, {
       logger,
-      unsent: { lead: NOT_ASKED, hint: ASK_AGAIN_HINT },
+      subject: 'registration',
     }).request(
       CreateAgentApprovalDocument,
       {
