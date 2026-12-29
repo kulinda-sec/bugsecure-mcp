@@ -224,6 +224,47 @@ describe('mark_notifications_read — the call’s deadline', () => {
     expect(sent.filter((o) => o === 'MarkNotificationRead')).toHaveLength(1);
   });
 
+  it('keeps “sign in again” for a later part whose answer was lost and whose resend the session then failed', async () => {
+    // n1 is marked; n2's answer is lost, its resend is refused for its token, and the session has expired.
+    const backend = api();
+    let marks = 0;
+    let expired = false;
+    const fetch = async (_url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const { query, variables } = JSON.parse(init?.body as string) as {
+        query: string;
+        variables: Record<string, unknown>;
+      };
+      if (operationNameOf({ toString: () => query }) === 'MarkNotificationRead') {
+        marks += 1;
+        if (marks === 2) return new Response('<html>bad gateway</html>', { status: 502 });
+        if (marks === 3) return new Response('', { status: 401 });
+      }
+      const data = await backend.graphql.request({ toString: () => query }, variables);
+      return new Response(JSON.stringify({ data }), { headers: { 'content-type': 'application/json' } });
+    };
+    const tokens: AccessTokenProvider = {
+      getAccessToken: () =>
+        expired
+          ? Promise.reject(
+              new BugSecureError('SESSION_EXPIRED', 'The BugSecure session has expired or was revoked.'),
+            )
+          : Promise.resolve('t1'),
+      invalidate: () => {
+        expired = true;
+      },
+    };
+    harness = await connectTools({
+      graphql: createGraphQLClient({ url: 'https://api.test/graphql', tokens, timeoutMs: 20_000, fetch }),
+      grantedScopes: [...WRITER],
+    });
+    const text = textOf(await harness.call('mark_notifications_read', { ids: ['n1', 'n2', 'n3'] }));
+    expect(text).toContain('Marked n1 read, then n2 failed; the rest were not sent.');
+    expect(text).toContain('The BugSecure session has expired or was revoked.');
+    expect(text).toContain('The first request may still have been made.');
+    expect(text).toMatch(/Ask the user to run `[^`]+ login`[^\n]*\. The change may already have been made\./);
+    expect(marks).toBe(3);
+  });
+
   it('reports a part whose answer did not arrive in time as an unknown outcome, after the parts it confirmed', async () => {
     let sent = 0;
     const { graphql } = api({

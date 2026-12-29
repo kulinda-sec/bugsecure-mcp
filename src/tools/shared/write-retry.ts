@@ -243,9 +243,10 @@ const RESEND: Readonly<Record<Resend, string>> = {
 
 /**
  * The failure a write ends in when its request did not confirm it, and the resend did not either or
- * could not be made. `unsent`: why the resend could not be sent for want of an access token, named,
- * and when it will not pass by itself (the session expired, not signed in) its own guidance comes
- * first, as the read tools that check the outcome need it too; the outcome stays unknown.
+ * could not be made. `unsent`: why the resend, or asking again, could not be sent (no access token,
+ * no connection), named however far the resend got, and when it will not pass by itself (the
+ * session expired, not signed in) its own guidance comes first, as the read tools that check the
+ * outcome need it too; the outcome stays unknown.
  */
 const outcomeUnknown = (cause: unknown, resend: Resend, unsent?: RequestNotSentError): BugSecureError => {
   // BugSecureError messages are safe to show (upstream text is already fenced).
@@ -256,7 +257,13 @@ const outcomeUnknown = (cause: unknown, resend: Resend, unsent?: RequestNotSentE
     cause instanceof BugSecureError
       ? `The ${resend === 'unconfirmed' ? 'resend' : 'request'} failed: ${cause.message}\n\n`
       : '';
-  const why = unsent === undefined ? '' : `: ${unsent.message}`;
+  // Why the resend could not settle it: the failure that stopped it, however far it got.
+  const why =
+    unsent === undefined
+      ? ''
+      : resend === 'unconfirmed'
+        ? `, and asking again could not be sent: ${unsent.message}`
+        : `: ${unsent.message}`;
   const message =
     detail +
     'BugSecure did not confirm this change (the request was sent, then its answer was lost or was an ' +
@@ -345,7 +352,8 @@ export const resendingLostWrites = (graphql: GraphQLClient, options: WriteRetryO
                   : error.reason === 'due'
                     ? 'none'
                     : 'not-sent';
-            throw outcomeUnknown(answered, resend, resend === 'not-sent' ? error : undefined);
+            // A failure of the token provider or of the connection is named, whatever the label.
+            throw outcomeUnknown(answered, resend, error.reason === 'due' ? undefined : error);
           }
           const code = error instanceof BugSecureError ? error.code : undefined;
           const inProgress = code === 'REQUEST_IN_PROGRESS';

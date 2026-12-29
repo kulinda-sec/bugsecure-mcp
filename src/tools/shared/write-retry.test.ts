@@ -712,6 +712,53 @@ describe('resendingLostWrites', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  // However far the resend got before the session failed, the answer names that failure and keeps its
+  // guidance: the unknown outcome, why the resend could not settle it, sign in again, then the check.
+  it.each([
+    [
+      'its resend was refused for its token, and the fresh one failed',
+      ['ok', 'ok', 'SESSION_EXPIRED'] as const,
+      [new Response('', { status: 401 })],
+      'one resend with the same idempotency key was refused for its access token, and could not be sent again: The BugSecure session has expired or was revoked.',
+    ],
+    [
+      'its resend was answered "still running", and asking again had no token',
+      ['ok', 'ok', 'SESSION_EXPIRED'] as const,
+      [
+        new Response(
+          JSON.stringify({
+            errors: [{ message: 'In progress', extensions: { code: 'IDEMPOTENCY_KEY_IN_PROGRESS' } }],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+      ],
+      'one resend with the same idempotency key got no confirmation either, and asking again could not be sent: The BugSecure session has expired or was revoked.',
+    ],
+  ])('names the session’s failure and keeps “sign in again” when %s', async (_how, tokens, answers, said) => {
+    const fetch = vi.fn().mockResolvedValueOnce(new Response('<html>bad gateway</html>', { status: 502 }));
+    for (const answer of answers) fetch.mockResolvedValueOnce(answer);
+    const graphql = createGraphQLClient({
+      url: 'https://api.test/graphql',
+      tokens: tokenSequence(tokens),
+      timeoutMs: 1_000,
+      fetch,
+    });
+    const error: unknown = await resendingLostWrites(graphql, {
+      logger: silentLogger,
+      approved: true,
+      inProgressDelaysMs: [0],
+    })
+      .request(AddReportCommentDocument, variables, { answerBy: Date.now() + MIN_RESEND_MS + 300 })
+      .catch((e: unknown) => e);
+    expect((error as BugSecureError).code).toBe('SESSION_EXPIRED');
+    expect((error as BugSecureError).message).toContain(said);
+    expect((error as BugSecureError).message).toContain('The first request may still have been made.');
+    const text = describeError(error as BugSecureError, 'local');
+    expect(text).toMatch(/Ask the user to run `[^`]+ login`[^\n]*\. The change may already have been made\./);
+    expect(text).toContain(OUTCOME_UNKNOWN_HINT);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps a lost write’s outcome unknown when its resend could not be sent in time, without claiming a resend', async () => {
     const fetch = vi.fn(() => Promise.resolve(new Response('<html>bad gateway</html>', { status: 502 })));
     const error: unknown = await apiClient(
