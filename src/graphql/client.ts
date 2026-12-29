@@ -79,6 +79,13 @@ export interface GraphQLClientOptions {
   readonly url: string;
   readonly tokens: AccessTokenProvider;
   readonly timeoutMs: number;
+  /**
+   * The fetch to send with (default: the global one, which never retries a request it has written).
+   * The client takes a refused connection or a name that did not resolve as proof that nothing was
+   * sent, and says so of a write (`NO_CONNECTION_CODES`). With a fetch that may retry a request it
+   * has already written (an HTTP/2 agent, a retrying interceptor, a dispatcher retrying POST), a
+   * refused connection is not proof that nothing was sent: do not use one for writes.
+   */
   readonly fetch?: FetchFn;
   readonly logger?: Logger;
   readonly maxResponseBytes?: number;

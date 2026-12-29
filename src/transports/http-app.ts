@@ -54,7 +54,10 @@ export interface HttpAppOptions {
   readonly exchanger: TokenExchanger;
   readonly logger: Logger;
   readonly tools?: readonly AnyTool[];
-  /** Outbound fetch for GraphQL (tests). */
+  /**
+   * Outbound fetch for GraphQL (tests). It must not retry a request it has written: the API client
+   * takes a refused connection as proof that nothing was sent (see `GraphQLClientOptions.fetch`).
+   */
   readonly fetch?: FetchFn;
   /** Clock for the rate limiter (tests). */
   readonly now?: () => number;
