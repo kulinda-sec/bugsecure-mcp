@@ -696,6 +696,32 @@ describe('GraphQL client', () => {
     expect((error as BugSecureError).message).toContain('could not be reached');
   });
 
+  // Several addresses tried: one refused proves nothing of another that timed out after connecting.
+  it('keeps a request whose addresses failed in different ways a request that may have left', async () => {
+    const cause = Object.assign(new AggregateError([systemError('ECONNREFUSED'), systemError('ETIMEDOUT')]), {
+      code: 'ECONNREFUSED',
+    });
+    const error: unknown = await client(fetchFailed(cause))
+      .request(SearchProgramsDocument, vars)
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(BugSecureError);
+    expect(error).not.toBeInstanceOf(RequestNotSentError);
+  });
+
+  // A request the caller cancelled is a cancellation, whatever its fetch failed with.
+  it('never says a cancelled request made no connection', async () => {
+    const controller = new AbortController();
+    const fetch: typeof globalThis.fetch = () => {
+      controller.abort(new Error('cancelled by the client'));
+      return Promise.reject(new TypeError('fetch failed', { cause: systemError('ECONNREFUSED') }));
+    };
+    const error: unknown = await client(fetch)
+      .request(SearchProgramsDocument, vars, { signal: controller.signal })
+      .catch((e: unknown) => e);
+    expect(error).not.toBeInstanceOf(RequestNotSentError);
+    expect(error).not.toBeInstanceOf(BugSecureError);
+  });
+
   // Anything else may have come after the request was written: not said to be unsent.
   it.each(['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'EHOSTUNREACH', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT'])(
     'keeps a network failure that does not prove it (%s) a failure of a request that may have left',
