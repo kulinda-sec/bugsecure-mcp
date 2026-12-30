@@ -10,6 +10,14 @@ are generated from the commit history by [cocogitto](https://docs.cocogitto.io)
 longer edited by hand.
 
 - - -
+## [v0.3.4](https://github.com/kulinda-sec/bugsecure-mcp/compare/4dc4925131635cb16e5b74cd8c8c746b4651e04b..v0.3.4) - 2026-12-30
+#### Bug Fixes
+- (**tools**) report a Critical on a disclosure programme as final, and never guess what is owed (#66) - ([4dc4925](https://github.com/kulinda-sec/bugsecure-mcp/commit/4dc4925131635cb16e5b74cd8c8c746b4651e04b)) - Baakey Dow, dependabot[bot]
+#### Chores
+- (**deps**) fold three Dependabot updates, and move semver and pnpm past advisories (#70) - ([b649d64](https://github.com/kulinda-sec/bugsecure-mcp/commit/b649d649c66eb7f174dd11b2d34a3c182eb8473a)) - Baakey Dow, dependabot[bot]
+
+- - -
+
 ## [v0.3.3](https://github.com/kulinda-sec/bugsecure-mcp/compare/2d82829e6b0a85603d1d8f447d031d52c3ee1025..v0.3.3) - 2026-11-20
 #### Bug Fixes
 - (**untrusted**) close fence, slug, hidden-text and key-outage gaps found in review (#43) - ([2d82829](https://github.com/kulinda-sec/bugsecure-mcp/commit/2d82829e6b0a85603d1d8f447d031d52c3ee1025)) - Baakey Dow
