@@ -104,6 +104,7 @@ describe('BugSecureError, built by hand', () => {
   // The exported class is a structural type too: a double with the fields it had before `addendum`
   // compiles, as `addendum` is optional (the typecheck holds this test as much as the assertion).
   it('accepts a hand-built error of the earlier shape', () => {
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-class-instance-assignment -- the literal is the point: it holds that such a double still compiles
     const double: BugSecureError = {
       name: 'BugSecureError',
       message: 'Broken.',
