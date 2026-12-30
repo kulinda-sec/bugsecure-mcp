@@ -27,7 +27,7 @@ export const markNotificationsRead = defineTool({
         .describe(`Up to ${String(MAX_IDS)} notification ids.`),
       all: z.boolean().default(false).describe('Mark every notification read instead.'),
     })
-    .refine((v) => v.all !== (v.ids !== undefined), { message: 'Provide `ids`, or `all: true`, not both.' }),
+    .refine((v) => v.all !== (v.ids !== undefined), { error: 'Provide `ids`, or `all: true`, not both.' }),
   output: z.object({
     all: z.boolean(),
     markedIds: z.array(id()).describe('With ids: those marked read.'),

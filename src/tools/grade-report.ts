@@ -217,7 +217,7 @@ export const gradeReport = defineTool({
       amountReason: reasonText(1, 5000, 'Why the amount departs from the grid').optional(),
     })
     .refine((v) => (v.overrideAmount === undefined) === (v.amountReason === undefined), {
-      message: '`amountReason` is required with `overrideAmount` and only allowed with it.',
+      error: '`amountReason` is required with `overrideAmount` and only allowed with it.',
       path: ['amountReason'],
     }),
   output: z.object({

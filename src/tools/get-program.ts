@@ -118,7 +118,7 @@ export const getProgram = defineTool({
         .describe('Also return its public disclosures and reward statistics.'),
     })
     .refine((v) => (v.id === undefined) !== (v.slug === undefined), {
-      message: 'Provide exactly one of `id` or `slug`.',
+      error: 'Provide exactly one of `id` or `slug`.',
     }),
   output: z.object({ program: ProgramDetailSchema, activity: ActivitySchema }),
   async handler(input, context) {

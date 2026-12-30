@@ -29,7 +29,7 @@ export const getProgramTerms = defineTool({
         ),
     })
     .refine((v) => (v.programId === undefined) !== (v.kind === undefined), {
-      message: 'Provide exactly one of `programId` or `kind`.',
+      error: 'Provide exactly one of `programId` or `kind`.',
     }),
   output: z.object({
     versions: z.array(z.object({ id: id(), version: z.number().int(), publishedAt: timestamp() })),

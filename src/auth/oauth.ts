@@ -35,7 +35,7 @@ const endpointUrl = (what: string) => {
       const u = new URL(value);
       return u.protocol === 'https:' || LOOPBACK_HOSTS.has(u.hostname);
     },
-    { message: `${what} must use https` },
+    { error: `${what} must use https` },
   );
 };
 

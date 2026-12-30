@@ -60,7 +60,7 @@ export const updateReportStatus = defineTool({
       duplicateOfId: idInput('Required for DUPLICATE: the earlier report this one duplicates.').optional(),
     })
     .refine((v) => (v.status === 'DUPLICATE') === (v.duplicateOfId !== undefined), {
-      message: '`duplicateOfId` is required for DUPLICATE and only allowed with it.',
+      error: '`duplicateOfId` is required for DUPLICATE and only allowed with it.',
       path: ['duplicateOfId'],
     })
     // The API refuses these two without a reason the researcher can read (at least 20 characters once
@@ -68,7 +68,7 @@ export const updateReportStatus = defineTool({
     .refine(
       (v) => !REASON_REQUIRED_STATUSES.has(v.status) || (v.reason?.trim().length ?? 0) >= MIN_REASON_LENGTH,
       {
-        message: `\`reason\` is required for NOT_APPLICABLE and OUT_OF_SCOPE: at least ${String(MIN_REASON_LENGTH)} characters, shown to the researcher.`,
+        error: `\`reason\` is required for NOT_APPLICABLE and OUT_OF_SCOPE: at least ${String(MIN_REASON_LENGTH)} characters, shown to the researcher.`,
         path: ['reason'],
       },
     ),
