@@ -59,7 +59,7 @@ describe('GraphQL client', () => {
     const fetch = vi.fn((_url: string | URL | Request, _init?: RequestInit) =>
       Promise.resolve(jsonResponse({ data: { programs: [] } })),
     );
-    const result = await client(fetch as typeof globalThis.fetch).request(SearchProgramsDocument, vars);
+    const result = await client(fetch).request(SearchProgramsDocument, vars);
 
     expect(result).toEqual({ programs: [] });
     const [url, init] = fetch.mock.calls[0] ?? [];

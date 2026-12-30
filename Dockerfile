@@ -13,7 +13,7 @@
 #
 # Base images are pinned by digest; Dependabot keeps them current.
 
-FROM node:24.24.0-trixie-slim@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7 AS base
+FROM node:24.24.0-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS base
 WORKDIR /app
 ENV CI=true
 # pnpm version comes from package.json#packageManager.
