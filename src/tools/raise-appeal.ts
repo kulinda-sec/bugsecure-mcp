@@ -18,12 +18,15 @@ export const raiseAppeal = defineTool({
   name: 'raise_appeal',
   title: 'Appeal the grade of my report',
   description:
-    'Appeal the grade (assessed severity and reward) of one of the signed-in researcher’s own reports. ' +
+    'Appeal the grade (assessed severity and reward) of one of the signed-in researcher’s own reports on a ' +
+    'bug bounty programme (on a vulnerability disclosure programme the grade is final). ' +
     'BugSecure, as the appointed neutral third party, re-examines the grade (an assessor other than the ' +
     'grader); the organisation sees the grounds. An appeal cannot be withdrawn from here, and the number ' +
     'of appeals per report is limited, so only call this when the user explicitly asked to appeal; they ' +
     'read and approve the exact grounds on BugSecure first, next to the grade contested. Get the grade’s ' +
-    'id from get_report (adjudication.id). Appeals must be raised before the appeal window closes.',
+    'id from get_report (adjudication.id). Appeals must be raised before the appeal window closes, and ' +
+    'not while a Critical grade awaits BugSecure’s review. Without reports:read this is not checked first: ' +
+    'the user approves, then BugSecure refuses the appeal.',
   requiredScopes: ['reports:write'],
   // Safety lookup: the report must be the caller's own and the grade the one in force on it.
   optionalScopes: ['reports:read'],
@@ -70,6 +73,21 @@ export const raiseAppeal = defineTool({
         throw new BugSecureError(
           'INVALID_INPUT',
           'Nothing was sent: that grade is not the one in force on this report. Read the report again with get_report and use its adjudication.id.',
+        );
+      }
+      // BugSecure refuses the appeal until its review of the Critical is over: not asked for in vain.
+      // The flag decides only as the boolean the API sends; anything else is a grade not checked.
+      const awaiting: unknown = target.reportAdjudication.awaitingCriticalReview;
+      if (awaiting === true) {
+        throw new BugSecureError(
+          'CONFLICT',
+          'Nothing was sent: this Critical grade awaits BugSecure’s review, and it can be appealed only once the review is over (get_report shows adjudication.awaitingCriticalReview).',
+        );
+      }
+      if (awaiting !== false) {
+        throw new BugSecureError(
+          'UPSTREAM_ERROR',
+          'Nothing was sent: BugSecure did not say whether this grade awaits its review, so it could not be checked. Try again.',
         );
       }
     }

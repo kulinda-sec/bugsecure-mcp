@@ -5,6 +5,7 @@ import { fakeAuthorizationServer } from '../../test/helpers/fake-authorization-s
 import { fakeAgentApprovals, type FakeAgentApprovals, lookups } from '../../test/helpers/fake-graphql.js';
 import { type ElicitationPrompt, elicitingClient, type OpenAnswer } from '../../test/helpers/tool-harness.js';
 import { TEST_ISSUER, TEST_RESOURCE, testSigner, type TestSigner } from '../../test/helpers/jwt.js';
+import { SAMPLE_ARGS } from '../../test/helpers/sample-args.js';
 import {
   type AccessTokenVerifier,
   createAccessTokenVerifier,
@@ -48,8 +49,11 @@ interface Setup {
   approvals: FakeAgentApprovals;
 }
 
-/** Answers the API with `api(authorization)` instead of success, when it returns a Response. */
-type ApiOverride = (authorization: string | null) => Response | undefined;
+/** Answers the API with `api(authorization, body)` instead of success, when it returns a Response. */
+type ApiOverride = (
+  authorization: string | null,
+  body: string,
+) => Response | undefined | Promise<Response | undefined>;
 
 const setup = (env: Record<string, string> = {}, api?: ApiOverride): Setup => {
   const config = hostedConfig(env);
@@ -63,7 +67,7 @@ const setup = (env: Record<string, string> = {}, api?: ApiOverride): Setup => {
     const authorization = new Headers(init?.headers).get('authorization');
     apiCalls.push({ authorization, body: typeof init?.body === 'string' ? init.body : '' });
     await Promise.resolve();
-    const override = api?.(authorization);
+    const override = await api?.(authorization, typeof init?.body === 'string' ? init.body : '');
     if (override) return override;
     const body = typeof init?.body === 'string' ? init.body : '';
     const { query, variables } = JSON.parse(body) as { query: string; variables?: Record<string, unknown> };
@@ -616,6 +620,135 @@ describe('MCP over the hosted endpoint', () => {
       } finally {
         await fresh.close();
       }
+    });
+
+    // A grade was written, then the AS refused the re-exchange its read-back needed: the answer that
+    // says the grade WAS recorded is the only word the client gets of it, so it is not swapped.
+    it('keeps the answer of a call that wrote, and answers 401 to the next request', async () => {
+      const operationOf = (body: string): string =>
+        /\b(?:query|mutation)\s+(\w+)/.exec((JSON.parse(body) as { query: string }).query)?.[1] ?? '';
+      current = setup({}, (_auth, body) => {
+        const operation = operationOf(body);
+        if (operation === 'GradeReport') return Response.json({ data: { adjudicateReport: null } });
+        if (operation === 'GetGradeReviewState') return unauthenticated();
+        return undefined;
+      });
+      current.as.tokenResponses = [exchanged('api-1'), { status: 400, body: { error: 'invalid_grant' } }];
+      const inbound = await signer.sign({ scope: 'grade:write profile:read triage:read' });
+      const client = await connect(current, inbound);
+      try {
+        const result = await client.callTool({
+          name: 'grade_report',
+          arguments: {
+            ...SAMPLE_ARGS.grade_report,
+            vrtNodeId: 'server_side_injection.remote_code_execution_rce',
+            severity: 'CRITICAL',
+            cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H',
+            cvssScore: 9.8,
+          },
+        });
+        expect(result.isError).toBe(true);
+        const text = JSON.stringify(result.content);
+        expect(text).toContain('The grade WAS recorded');
+        expect(text).toContain('do not retry');
+        expect(current.apiCalls.filter((c) => operationOf(c.body) === 'GradeReport')).toHaveLength(1);
+      } finally {
+        await client.close();
+      }
+      const again = await post(current.app, rpc('tools/list'), { authorization: `Bearer ${inbound}` });
+      expect(again.status).toBe(401);
+      expect(again.headers.get('www-authenticate')).toContain('error="invalid_token"');
+    });
+
+    // A write whose answer was lost may have been made: the answer saying so, and to check before the
+    // user is asked again, reaches the client as surely as one saying it was made. A write refused for
+    // its token ran nothing: its call is answered with the 401, as any call that wrote nothing.
+    describe('a write whose token the AS refuses meanwhile', () => {
+      const comment = {
+        name: 'add_report_comment',
+        arguments: { reportId: 'r1', content: 'Here is the account.' },
+      };
+      const writesOf = (setupResult: Setup) =>
+        setupResult.apiCalls
+          .filter((c) => c.body.includes('mutation AddReportComment'))
+          .map(
+            (c) =>
+              (JSON.parse(c.body) as { variables: { clientRequestId: string } }).variables.clientRequestId,
+          );
+
+      it('delivers the warning of a write that may have been made, and answers 401 to the next request', async () => {
+        let writes = 0;
+        current = setup({}, (_auth, body) => {
+          if (!body.includes('mutation AddReportComment')) return undefined;
+          writes += 1;
+          // The first answer is lost (it may have committed); the resend's token is refused.
+          return writes === 1 ? new Response('<html>bad gateway</html>', { status: 502 }) : unauthenticated();
+        });
+        current.as.tokenResponses = [exchanged('api-1'), { status: 400, body: { error: 'invalid_grant' } }];
+        const inbound = await signer.sign({ scope: 'reports:write' });
+        const client = await connect(current, inbound);
+        try {
+          const result = await client.callTool(comment);
+          expect(result.isError).toBe(true);
+          const text = JSON.stringify(result.content);
+          expect(text).toContain('The first request may still have been made');
+          expect(text).toContain('first check whether it was made');
+          const keys = writesOf(current);
+          expect(keys).toHaveLength(2);
+          expect(new Set(keys)).toEqual(new Set([current.approvals.created[0]?.clientRequestId]));
+        } finally {
+          await client.close();
+        }
+        const again = await post(current.app, rpc('tools/list'), { authorization: `Bearer ${inbound}` });
+        expect(again.status).toBe(401);
+      });
+
+      // A write the platform refused ran nothing, so its call did not write: when the token is refused
+      // while it is served (here by another request of the same connection), its answer is swapped
+      // for the 401 like any other that wrote nothing.
+      it.each([
+        ['FORBIDDEN', 'Not allowed.'],
+        ['BAD_USER_INPUT', 'The comment is too long.'],
+      ])(
+        'answers 401 to a write the platform refused (%s) while the token was refused',
+        async (code, said) => {
+          // The second connection, opened once the app is set up.
+          const peer: { client?: Client } = {};
+          current = setup({}, async (_auth, body) => {
+            if (body.includes('query SearchPrograms')) return unauthenticated();
+            if (!body.includes('mutation AddReportComment')) return undefined;
+            // Meanwhile another request of this connection has its token refused by the AS.
+            await peer.client?.callTool({ name: 'search_programs', arguments: {} }).catch(() => undefined);
+            return Response.json({ errors: [{ message: said, extensions: { code } }] });
+          });
+          current.as.tokenResponses = [exchanged('api-1'), { status: 400, body: { error: 'invalid_grant' } }];
+          const inbound = await signer.sign({ scope: 'reports:write programs:read' });
+          const client = await connect(current, inbound);
+          peer.client = await connect(current, inbound);
+          try {
+            await expect(client.callTool(comment)).rejects.toThrow(/invalid_token/);
+            expect(writesOf(current)).toHaveLength(1);
+          } finally {
+            await client.close();
+            await peer.client.close();
+          }
+        },
+      );
+
+      it('answers 401 to a write refused for its token before it ran', async () => {
+        current = setup({}, (_auth, body) =>
+          body.includes('mutation AddReportComment') ? unauthenticated() : undefined,
+        );
+        current.as.tokenResponses = [exchanged('api-1'), { status: 400, body: { error: 'invalid_grant' } }];
+        const inbound = await signer.sign({ scope: 'reports:write' });
+        const client = await connect(current, inbound);
+        try {
+          await expect(client.callTool(comment)).rejects.toThrow(/invalid_token/);
+          expect(writesOf(current)).toHaveLength(1);
+        } finally {
+          await client.close();
+        }
+      });
     });
 
     it('on a streamed (2025 legacy) answer: a tool error now, 401 on the next request', async () => {

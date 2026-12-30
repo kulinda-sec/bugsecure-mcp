@@ -43,4 +43,15 @@ describe('list_org_programs', () => {
     const [program] = (result.structuredContent as { programs: { title: string }[] }).programs;
     expect(program?.title).toMatch(/^<untrusted-content-[0-9a-f]{16} source="program:p1:title">/);
   });
+
+  // Every programme has a triage deadline; only on a bug bounty programme may BugSecure grade past it.
+  it('says the triage deadline holds on every programme, and the takeover on bug bounty programmes', async () => {
+    harness = await connectTools({ graphql: fakeGraphQL({}), grantedScopes: ['triage:read'] });
+    const tool = (await harness.client.listTools()).tools.find((t) => t.name === 'list_org_programs');
+    const programs = (tool?.outputSchema?.properties as Record<string, { items?: unknown }>).programs;
+    const fields = (programs?.items as { properties: Record<string, { description?: string }> }).properties;
+    expect(fields.triageDeadlineBusinessDays?.description).toBe(
+      'Business days to grade a report; on a bug bounty programme BugSecure may then take it over.',
+    );
+  });
 });

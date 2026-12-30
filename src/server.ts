@@ -41,6 +41,8 @@ export interface BuildServerOptions {
   readonly answerMarginMs?: number | undefined;
   /** The least a write attempt is given; tests shorten it. */
   readonly minWriteAttemptMs?: number | undefined;
+  /** Called when this call may have written; see RegisterToolsOptions. */
+  readonly onMayHaveWritten?: (() => void) | undefined;
   /** Defaults to every registered tool; injectable for tests. */
   readonly tools?: readonly AnyTool[];
 }
@@ -89,6 +91,7 @@ export const buildServer = (options: BuildServerOptions): McpServer => {
     clientDeadlineMs: options.clientDeadlineMs,
     answerMarginMs: options.answerMarginMs,
     minWriteAttemptMs: options.minWriteAttemptMs,
+    onMayHaveWritten: options.onMayHaveWritten,
     // One per session too: a deadline belongs to one SDK request, and the SDK's legacy shim
     // re-enters the handler for the same request within the same server.
     callDeadlines: new ExpiringLru<string, number>(1_000),

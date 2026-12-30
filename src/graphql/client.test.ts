@@ -1,8 +1,11 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
 import { describe, expect, it, vi } from 'vitest';
 
 import { BugSecureError, describeError } from '../errors.js';
 import { createLogger } from '../logger.js';
-import { type AccessTokenProvider, createGraphQLClient } from './client.js';
+import { type AccessTokenProvider, createGraphQLClient, RequestNotSentError } from './client.js';
 import { GraphQLErrorSchema, mapGraphQLErrors } from './errors.js';
 import { SearchProgramsDocument } from './generated.js';
 
@@ -166,6 +169,53 @@ describe('GraphQL client', () => {
     expect(await codeOf(client(fetch, provider).request(SearchProgramsDocument, vars))).toBe(
       'SESSION_EXPIRED',
     );
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks a token provider’s failure as a request not sent, keeping its code, message and hint', async () => {
+    const failure = new BugSecureError('UPSTREAM_UNAVAILABLE', 'Could not obtain BugSecure API access.', {
+      hint: 'Retry later.',
+    });
+    const provider: AccessTokenProvider & { invalidated: string[] } = {
+      invalidated: [],
+      getAccessToken: () => Promise.reject(failure),
+      invalidate: () => undefined,
+    };
+    const fetch = vi.fn(() => Promise.resolve(jsonResponse({ data: { programs: [] } })));
+    const error: unknown = await client(fetch, provider)
+      .request(SearchProgramsDocument, vars)
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RequestNotSentError);
+    expect(error).toMatchObject({
+      code: 'UPSTREAM_UNAVAILABLE',
+      message: 'Could not obtain BugSecure API access.',
+      hint: 'Retry later.',
+      reason: 'no-token',
+      tokenRefused: false,
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  // The API was reached: it refused the token. Only getting a fresh one failed.
+  it('says the API refused the token when its fresh one could not be had, not that it was not reached', async () => {
+    let calls = 0;
+    const provider: AccessTokenProvider & { invalidated: string[] } = {
+      invalidated: [],
+      getAccessToken: () =>
+        ++calls === 1
+          ? Promise.resolve('t1')
+          : Promise.reject(
+              new BugSecureError('UPSTREAM_UNAVAILABLE', 'Could not refresh the BugSecure session.'),
+            ),
+      invalidate: () => undefined,
+    };
+    const fetch = vi.fn(() => Promise.resolve(new Response('', { status: 401 })));
+    const error: unknown = await client(fetch, provider)
+      .request(SearchProgramsDocument, vars)
+      .catch((e: unknown) => e);
+    const text = describeError(error as BugSecureError, 'local');
+    expect(text).toContain('The BugSecure API refused the access token');
+    expect(text).not.toContain('was not reached');
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
@@ -500,6 +550,281 @@ describe('GraphQL client', () => {
     controller.abort(new Error('cancelled'));
     await expect(cancelled).rejects.toThrow('cancelled');
   });
+
+  // A refresh can outlast the call (a slow token endpoint, a busy credentials lock): the request stops
+  // waiting for it when its answer is due, and sends nothing after that.
+  const lateToken = (ms: number, outcome: 'resolve' | 'reject' = 'resolve'): Promise<string> =>
+    new Promise((resolve, reject) =>
+      setTimeout(() => {
+        if (outcome === 'resolve') resolve('late');
+        else reject(new BugSecureError('UPSTREAM_UNAVAILABLE', 'Could not refresh the BugSecure session.'));
+      }, ms),
+    );
+  const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+  it('waits for an access token only until `answerBy`, as a timeout, and sends nothing after it', async () => {
+    const fetch = vi.fn(() => Promise.resolve(jsonResponse({ data: { programs: [] } })));
+    const provider: AccessTokenProvider & { invalidated: string[] } = {
+      invalidated: [],
+      getAccessToken: () => lateToken(300),
+      invalidate: () => undefined,
+    };
+    const started = Date.now();
+    const error: unknown = await client(fetch, provider)
+      .request(SearchProgramsDocument, vars, { answerBy: Date.now() + 50 })
+      .catch((e: unknown) => e);
+    expect(Date.now() - started).toBeLessThan(250);
+    expect(error).toBeInstanceOf(BugSecureError);
+    expect((error as BugSecureError).code).toBe('UPSTREAM_UNAVAILABLE');
+    expect((error as BugSecureError).message).toContain('timed out');
+    await sleep(350); // the token arrives: nothing is sent with it
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  // As a read made right after a write answered at the deadline: the token is at hand, the time is not.
+  it('sends nothing once the answer is due, even with an access token at hand', async () => {
+    const fetch = vi.fn(() => Promise.resolve(jsonResponse({ data: { programs: [] } })));
+    const error: unknown = await client(fetch)
+      .request(SearchProgramsDocument, vars, { answerBy: Date.now() - 1 })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RequestNotSentError);
+    expect((error as BugSecureError).code).toBe('UPSTREAM_UNAVAILABLE');
+    expect((error as BugSecureError).message).toContain('timed out');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  // A timer cannot wait past 2^31-1 ms: Node would fire it at once (TimeoutOverflowWarning). A deadline
+  // that is not a number bounds nothing either (AbortSignal.timeout would throw on it).
+  it.each([
+    ['no end', Number.POSITIVE_INFINITY],
+    ['thirty days away', 30 * 24 * 60 * 60 * 1_000],
+    ['at a time that is not a number', Number.NaN],
+    // Not a finite time either: no deadline, as for the others (it used to read as long past).
+    ['at minus infinity', Number.NEGATIVE_INFINITY],
+  ])('waits for an access token as usual when the answer is due %s', async (_when, ahead) => {
+    const warnings: string[] = [];
+    const onWarning = (warning: Error): void => {
+      warnings.push(warning.name);
+    };
+    process.on('warning', onWarning);
+    try {
+      const fetch = vi.fn(() => Promise.resolve(jsonResponse({ data: { programs: [] } })));
+      const provider: AccessTokenProvider & { invalidated: string[] } = {
+        invalidated: [],
+        getAccessToken: () => lateToken(50),
+        invalidate: () => undefined,
+      };
+      await expect(
+        client(fetch, provider).request(SearchProgramsDocument, vars, { answerBy: Date.now() + ahead }),
+      ).resolves.toEqual({ programs: [] });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      await sleep(10); // a warning is emitted on the next tick
+      expect(warnings).not.toContain('TimeoutOverflowWarning');
+    } finally {
+      process.off('warning', onWarning);
+    }
+  });
+
+  // AbortSignal.timeout takes whole milliseconds: a deadline with a fraction still sends the request.
+  it('sends a request whose deadline has a fraction of a millisecond', async () => {
+    const fetch = vi.fn(() => Promise.resolve(jsonResponse({ data: { programs: [] } })));
+    // A client timeout longer than what is left: the deadline's fraction is the timeout used.
+    const patient = createGraphQLClient({
+      url: 'https://api.test/graphql',
+      tokens: tokens(),
+      timeoutMs: 10_000,
+      fetch,
+    });
+    await expect(
+      patient.request(SearchProgramsDocument, vars, { answerBy: Date.now() + 1_020.25 }),
+    ).resolves.toEqual({ programs: [] });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  // The time a request takes to build (the body's serialisation) can use up what was left after the
+  // token: the deadline is checked again just before the request is handed to fetch.
+  it.each([
+    ['its first attempt', 1, 0, false],
+    ['its attempt after a 401', 2, 1, true],
+  ])(
+    'sends nothing when the answer falls due while %s is built',
+    async (_which, lateBuild, sent, refused) => {
+      let now = 1_000_000;
+      vi.spyOn(Date, 'now').mockImplementation(() => now);
+      let builds = 0;
+      const slow = {
+        ...vars,
+        toJSON: () => {
+          builds += 1;
+          if (builds === lateBuild) now += 200; // the build outlasts what was left
+          return vars;
+        },
+      };
+      const fetch = vi.fn(() => Promise.resolve(new Response('', { status: 401 })));
+      const error: unknown = await client(fetch)
+        .request(SearchProgramsDocument, slow, { answerBy: now + 100 })
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(RequestNotSentError);
+      expect((error as RequestNotSentError).tokenRefused).toBe(refused);
+      expect(fetch).toHaveBeenCalledTimes(sent);
+    },
+  );
+
+  it('bounds the fresh token after a 401 the same way, leaving the shared refresh to end on its own', async () => {
+    let calls = 0;
+    const provider: AccessTokenProvider & { invalidated: string[] } = {
+      invalidated: [],
+      // The refresh fails after this request stopped waiting: not this request's failure to report.
+      getAccessToken: () => (++calls === 1 ? Promise.resolve('t1') : lateToken(150, 'reject')),
+      invalidate: () => undefined,
+    };
+    const fetch = vi.fn(() => Promise.resolve(new Response('', { status: 401 })));
+    const started = Date.now();
+    const error: unknown = await client(fetch, provider)
+      .request(SearchProgramsDocument, vars, { answerBy: Date.now() + 50 })
+      .catch((e: unknown) => e);
+    expect(Date.now() - started).toBeLessThan(140);
+    expect((error as BugSecureError).code).toBe('UPSTREAM_UNAVAILABLE');
+    await sleep(200); // the refresh has failed by now, unreported, and nothing more was sent
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(calls).toBe(2);
+  });
+
+  it('passes the caller’s cancellation through while waiting for a token, not as a timeout', async () => {
+    const provider: AccessTokenProvider & { invalidated: string[] } = {
+      invalidated: [],
+      // As the hosted exchanger does: the wait ends when the caller cancels.
+      getAccessToken: (signal) =>
+        new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            reject(signal.reason as Error);
+          });
+        }),
+      invalidate: () => undefined,
+    };
+    const controller = new AbortController();
+    const fetch = vi.fn(() => Promise.resolve(jsonResponse({ data: { programs: [] } })));
+    const cancelled = client(fetch, provider).request(SearchProgramsDocument, vars, {
+      signal: controller.signal,
+      answerBy: Date.now() + 60_000,
+    });
+    controller.abort(new Error('cancelled'));
+    await expect(cancelled).rejects.toThrow('cancelled');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  // What Node's fetch rejects with when the network fails: a TypeError whose cause carries the code.
+  const fetchFailed = (cause: unknown): typeof globalThis.fetch =>
+    vi.fn(() => Promise.reject(new TypeError('fetch failed', { cause })));
+  const systemError = (code: string): Error => Object.assign(new Error(`connect ${code}`), { code });
+
+  // Failures that prove no request left: the name did not resolve, or the connection was refused.
+  it.each([
+    ['ECONNREFUSED', systemError('ECONNREFUSED')],
+    ['ENOTFOUND', systemError('ENOTFOUND')],
+    ['EAI_AGAIN', systemError('EAI_AGAIN')],
+    [
+      'ECONNREFUSED on every address tried',
+      Object.assign(new AggregateError([systemError('ECONNREFUSED'), systemError('ECONNREFUSED')]), {
+        code: 'ECONNREFUSED',
+      }),
+    ],
+  ])('marks a request that could make no connection (%s) as not sent', async (_code, cause) => {
+    const error: unknown = await client(fetchFailed(cause))
+      .request(SearchProgramsDocument, vars)
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RequestNotSentError);
+    expect(error).toMatchObject({ code: 'UPSTREAM_UNAVAILABLE', reason: 'no-connection' });
+    expect((error as BugSecureError).message).toContain('could not be reached');
+  });
+
+  // Several addresses tried: one refused proves nothing of another that timed out after connecting.
+  it('keeps a request whose addresses failed in different ways a request that may have left', async () => {
+    const cause = Object.assign(new AggregateError([systemError('ECONNREFUSED'), systemError('ETIMEDOUT')]), {
+      code: 'ECONNREFUSED',
+    });
+    const error: unknown = await client(fetchFailed(cause))
+      .request(SearchProgramsDocument, vars)
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(BugSecureError);
+    expect(error).not.toBeInstanceOf(RequestNotSentError);
+  });
+
+  // A request the caller cancelled is a cancellation, whatever its fetch failed with.
+  it('never says a cancelled request made no connection', async () => {
+    const controller = new AbortController();
+    const fetch: typeof globalThis.fetch = () => {
+      controller.abort(new Error('cancelled by the client'));
+      return Promise.reject(new TypeError('fetch failed', { cause: systemError('ECONNREFUSED') }));
+    };
+    const error: unknown = await client(fetch)
+      .request(SearchProgramsDocument, vars, { signal: controller.signal })
+      .catch((e: unknown) => e);
+    expect(error).not.toBeInstanceOf(RequestNotSentError);
+    expect(error).not.toBeInstanceOf(BugSecureError);
+  });
+
+  // The known limit, on loopback only: after a 421 (Misdirected Request), which says the request was not
+  // processed, Node's own fetch sends it once more on a new connection. Here that connection is refused,
+  // so a request that was written once ends as one that made no connection. "Not written" still holds:
+  // the 421 said it was not processed.
+  // Run on every platform of the CI matrix. The replay is Node's fetch's own (the Fetch standard's step
+  // for a 421, in JavaScript), so it does not depend on the platform; the refusal does, in when it
+  // comes: at once on Linux and macOS, but on Windows only after the system's own retries of the
+  // connection (about two seconds). Nothing here depends on how fast it comes: no timing is asserted,
+  // and the client's timeout (20 s) and the test's (30 s) leave room for a slow refusal on a loaded
+  // runner; a refusal that never came would end in the client's timeout, which this test would report.
+  it(
+    'reads a refused connection after a 421 replay as no connection made: the request was not processed',
+    {
+      timeout: 30_000,
+    },
+    async () => {
+      const received: string[] = [];
+      const server = createServer((request, response) => {
+        let body = '';
+        request.on('data', (chunk: Buffer) => {
+          body += chunk.toString();
+        });
+        request.on('end', () => {
+          received.push(body);
+          server.close(); // the next connection is refused
+          response.writeHead(421, { connection: 'close', 'content-type': 'text/plain' });
+          response.end('misdirected');
+        });
+      });
+      await new Promise<void>((resolve) => {
+        server.listen(0, '127.0.0.1', resolve);
+      });
+      const { port } = server.address() as AddressInfo;
+      const error: unknown = await createGraphQLClient({
+        url: `http://127.0.0.1:${String(port)}/graphql`,
+        tokens: tokens(),
+        timeoutMs: 20_000,
+      })
+        .request(SearchProgramsDocument, vars)
+        .catch((e: unknown) => e);
+      expect(received).toHaveLength(1);
+      expect(JSON.parse(received[0] ?? '{}')).toMatchObject({ operationName: 'SearchPrograms' });
+      expect(error).toBeInstanceOf(RequestNotSentError);
+      expect(error).toMatchObject({ reason: 'no-connection' });
+      // What is said of it holds for the last connection, not for a request never written.
+      expect((error as BugSecureError).message).toContain('refused the connection');
+    },
+  );
+
+  // Anything else may have come after the request was written: not said to be unsent.
+  it.each(['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'EHOSTUNREACH', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT'])(
+    'keeps a network failure that does not prove it (%s) a failure of a request that may have left',
+    async (code) => {
+      const error: unknown = await client(fetchFailed(systemError(code)))
+        .request(SearchProgramsDocument, vars)
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(BugSecureError);
+      expect(error).not.toBeInstanceOf(RequestNotSentError);
+      expect((error as BugSecureError).code).toBe('UPSTREAM_UNAVAILABLE');
+    },
+  );
 
   it('maps timeouts, network errors, oversized and garbage responses', async () => {
     const timeout = vi.fn(() => Promise.reject(new DOMException('t', 'TimeoutError')));

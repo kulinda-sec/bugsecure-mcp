@@ -80,3 +80,39 @@ describe('describeError, insufficient scope', () => {
     expect(text).not.toContain('did not grant');
   });
 });
+
+describe('describeError, an addendum', () => {
+  it('is said after the hint, the code’s own or a specific one, never in its place', () => {
+    const expired = new BugSecureError('SESSION_EXPIRED', 'The BugSecure session has expired.', {
+      addendum: 'Then ask the user first.',
+    });
+    const text = describeError(expired, 'local');
+    expect(text).toMatch(/^The BugSecure session has expired\.\n\nAsk the user to run `[^`]+ login`/);
+    expect(text.endsWith('restart their MCP client. Then ask the user first.')).toBe(true);
+    const specific = new BugSecureError('UPSTREAM_ERROR', 'Broken.', {
+      hint: 'Check it.',
+      addendum: 'And this.',
+    });
+    expect(describeError(specific, 'hosted')).toBe('Broken.\n\nCheck it. And this.');
+    expect(
+      describeError(new BugSecureError('CONFLICT', 'Refused.', { addendum: 'Only this.' }), 'local'),
+    ).toBe('Refused.\n\nOnly this.');
+  });
+});
+
+describe('BugSecureError, built by hand', () => {
+  // The exported class is a structural type too: a double with the fields it had before `addendum`
+  // compiles, as `addendum` is optional (the typecheck holds this test as much as the assertion).
+  it('accepts a hand-built error of the earlier shape', () => {
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-class-instance-assignment -- the literal is the point: it holds that such a double still compiles
+    const double: BugSecureError = {
+      name: 'BugSecureError',
+      message: 'Broken.',
+      code: 'UPSTREAM_ERROR',
+      requiredScopes: [],
+      scopeMatch: 'all',
+      hint: 'Check it.',
+    };
+    expect(describeError(double, 'local')).toBe('Broken.\n\nCheck it.');
+  });
+});

@@ -206,7 +206,7 @@ it. Write tools are hidden entirely in read-only mode.
 | `get_report`              | `reports:read`        |      –       | One of your reports with comments and status history (paged), the grade in force and appeals; with `disclosures:write`, its disclosure draft    |
 | `submit_report`           | `reports:write`       |      ✅      | Submit one report (no attachments) to a programme, after you approve its exact text                                                             |
 | `add_report_comment`      | `reports:write`       |      ✅      | Comment on one of your reports                                                                                                                  |
-| `raise_appeal`            | `reports:write`       |      ✅      | Appeal the grade of one of your reports; BugSecure re-examines it                                                                               |
+| `raise_appeal`            | `reports:write`       |      ✅      | Appeal the grade of one of your reports on a bug bounty programme; BugSecure re-examines it                                                     |
 | `mark_notifications_read` | `notifications:write` |      ✅      | Mark some of your notifications, or all, as read                                                                                                |
 | `update_my_profile`       | `profile:write`       |      ✅      | Change the bio, website or country (an ISO 3166-1 code) on your public researcher profile (never the avatar); researchers only                  |
 | `save_disclosure_draft`   | `disclosures:write`   |      ✅      | Write the public disclosure draft of one of your reports. Never publishes: that takes both parties' approval on the website                     |
@@ -221,13 +221,18 @@ it. Write tools are hidden entirely in read-only mode.
 | `update_report_status`    | `triage:write`        |      ✅      | Move a report through triage (some statuses are final); also needs `profile:read` and `triage:read`                                             |
 | `add_triage_comment`      | `triage:write`        |      ✅      | Add an organization-only note (default), or a comment the researcher sees; needs `profile:read`                                                 |
 | `assign_report`           | `triage:write`        |      ✅      | Assign a report to yourself (assigning someone else stays on the website); needs `profile:read` and `triage:read`                               |
-| `grade_report`            | `grade:write`         |      ✅      | Grade a report as your organization: binding, issues a certificate you owe; needs `profile:read` and `triage:read`                              |
+| `grade_report`            | `grade:write`         |      ✅      | Grade a report as your organization: binding, may issue a certificate you owe; needs `profile:read` and `triage:read`                           |
 
 Attachments (a report submitted here cannot carry any: submit on the website
 if you need files, and open them there), accepting the platform and programme
 terms, approving and publishing a disclosure, your avatar, assigning a report
 to someone else, an organization's own appeals and everything on the "never"
 list below stay on the BugSecure website.
+
+`raise_appeal` refuses, before you are asked to approve anything, an appeal on
+a Critical grade still awaiting BugSecure's review, which BugSecure would
+refuse; it reads the grade with `reports:read` to tell. Without that permission
+it cannot check first: you approve the appeal, and BugSecure then refuses it.
 
 The organization-side write tools, and `list_org_certificates`, also need
 `profile:read`: before them the server checks the account's roles and refuses
@@ -238,25 +243,30 @@ never on them.
 
 ### Grading as your organization
 
-Organizations grade their own reports; BugSecure is the neutral third party.
+Organizations grade their own reports; on a bug bounty programme, BugSecure is
+the neutral third party.
 `grade_report` decides a report's severity and reward **for your organization**,
 exactly as an Administrator or Triager does on the website, and needs the
 `grade:write` scope plus the organization's own **AI grading** consent (an
 Administrator of the organization enables it; AI triage access alone is not
 enough — without it the tool says so and nothing is sent). It also needs
-`triage:read`: the report is read before the grade is asked for or sent. Treat
-it as signing: the grade is binding and, where the report's reward grid pays for
-the severity, immediately issues a signed payout certificate your organization
-owes the researcher. It cannot be edited or withdrawn, only appealed (by the
-researcher or your organization); BugSecure, as the appointed third party,
-re-examines an appealed grade. A **Critical** grade is provisional: no
-certificate issues until BugSecure reviews it (within 5 business days; if the
-review lapses, your grade stands). The review page on BugSecure shows the full
-grade, the report it applies to, the payout it would issue, and says it is
-binding; approving it asks for a recent sign-in. `DUPLICATE`, `OUT_OF_SCOPE` and
-`NOT_APPLICABLE` are the only statuses that stop the triage deadline (and are
-refused once a report is graded); a report left ungraded past its deadline may
-be graded by BugSecure instead.
+`triage:read`: the report is read before the grade is asked for or sent, and a
+Critical grade is read back to tell whether it awaits BugSecure's review. Treat
+it as signing: the grade is binding and cannot be edited or withdrawn. On a bug
+bounty programme, a grade that pays (an amount above 0, from the report's reward
+grid or an override) immediately issues a signed payout certificate your
+organization owes the researcher, and one with an amount of 0 issues none; it
+can be appealed (by the researcher or your organization), and
+BugSecure, as the appointed third party, re-examines an appealed grade; a
+**Critical** grade is provisional: no certificate issues until BugSecure reviews
+it (within 5 business days; if the review lapses, your grade stands). On a
+vulnerability disclosure programme nothing pays: your grade is final at once,
+issues no certificate and cannot be appealed. The review page on BugSecure
+shows the full grade, the report it applies to, the payout it would issue, and
+says it is binding; approving it asks for a recent sign-in. `DUPLICATE`,
+`OUT_OF_SCOPE` and `NOT_APPLICABLE` are the only statuses that stop the triage
+deadline (and are refused once a report is graded); on a bug bounty programme, a
+report left ungraded past its deadline may be graded by BugSecure instead.
 
 ## Write tools and approvals
 

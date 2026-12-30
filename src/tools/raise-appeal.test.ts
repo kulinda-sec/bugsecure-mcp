@@ -63,6 +63,15 @@ describe('raise_appeal', () => {
     expect(result.structuredContent).toMatchObject({ appeal: { id: 'ap1', status: 'OPEN', reportId: 'r1' } });
   });
 
+  it('is described as open on bug bounty programmes only, once a Critical’s review is over', async () => {
+    harness = await connectTools({ graphql: fakeGraphQL({}), grantedScopes: ['reports:write'] });
+    const tool = (await harness.client.listTools()).tools.find((t) => t.name === 'raise_appeal');
+    expect(tool?.description).toContain(
+      'own reports on a bug bounty programme (on a vulnerability disclosure programme the grade is final).',
+    );
+    expect(tool?.description).toContain('not while a Critical grade awaits BugSecure’s review.');
+  });
+
   it('rejects invalid arguments before registering anything', async () => {
     const graphql = fakeGraphQL({});
     harness = await connectTools({ graphql, grantedScopes: ['reports:write'] });
@@ -131,6 +140,17 @@ describe('raise_appeal', () => {
     expect(withoutLookups(graphql.calls)).toEqual([]);
   });
 
+  it('refuses, before asking, an appeal on a Critical that awaits BugSecure’s review', async () => {
+    const { graphql, approvals } = api(() => raised, { awaitingCriticalReview: true });
+    harness = await connectTools({ graphql, grantedScopes: ['reports:write', 'reports:read'] });
+    const result = await harness.call('raise_appeal', { reportId: 'r1', adjudicationId: 'a1', grounds });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain('Nothing was sent: this Critical grade awaits BugSecure’s review');
+    expect(harness.prompts).toHaveLength(0);
+    expect(approvals.created).toHaveLength(0);
+    expect(withoutLookups(graphql.calls)).toEqual([]);
+  });
+
   it('refuses a report that is not the user’s own, before asking', async () => {
     const { graphql, approvals } = api(() => raised, { reporterId: 'someone-else' });
     harness = await connectTools({ graphql, grantedScopes: ['reports:write', 'reports:read'] });
@@ -183,6 +203,62 @@ describe('raise_appeal', () => {
     expect(result.isError).toBe(true);
     expect(textOf(result)).toContain('The BugSecure session is no longer valid.');
     expect(textOf(result)).not.toContain('could not be checked');
+    expect(approvals.created).toHaveLength(0);
+    expect(withoutLookups(graphql.calls)).toEqual([]);
+  });
+
+  // The same pending Critical under both scope sets: refused before asking with reports:read; without
+  // it the user is asked, approves, and only then does BugSecure refuse the appeal.
+  it.each([
+    [['reports:write', 'reports:read'], 0],
+    [['reports:write'], 1],
+  ] as const)(
+    'with %j, an appeal on a pending Critical is refused after %d approval(s)',
+    async (scopes, asked) => {
+      const { graphql, approvals } = api(
+        () => {
+          throw new BugSecureError(
+            'INVALID_INPUT',
+            'BugSecure refused the input: this Critical grade is awaiting BugSecure’s review.',
+          );
+        },
+        { awaitingCriticalReview: true },
+      );
+      harness = await connectTools({ graphql, grantedScopes: [...scopes] });
+      const result = await harness.call('raise_appeal', { reportId: 'r1', adjudicationId: 'a1', grounds });
+      expect(result.isError).toBe(true);
+      expect(approvals.created).toHaveLength(asked);
+      expect(harness.prompts).toHaveLength(asked);
+      expect(withoutLookups(graphql.calls).map((c) => c.operation)).toEqual(
+        asked === 0 ? [] : ['RaiseAppeal'],
+      );
+      const tool = (await harness.client.listTools()).tools.find((t) => t.name === 'raise_appeal');
+      expect(tool?.description).toContain(
+        'Without reports:read this is not checked first: the user approves, then BugSecure refuses the appeal.',
+      );
+    },
+  );
+
+  // The API always sends the flag as a boolean; anything else is not taken for "not awaiting review".
+  it.each([
+    ['no flag', { id: 'a1' }],
+    ['a null flag', { id: 'a1', awaitingCriticalReview: null }],
+    ['the string "false"', { id: 'a1', awaitingCriticalReview: 'false' }],
+  ])('refuses, before asking, a grade read back with %s', async (_shape, grade) => {
+    const approvals = fakeAgentApprovals('approve');
+    const graphql = fakeGraphQL({
+      ...lookups(),
+      ...approvals.handlers,
+      GetAppealTarget: (v) => ({
+        report: { id: v.reportId, reporter: { id: 'researcher-1' } },
+        reportAdjudication: grade,
+      }),
+      RaiseAppeal: () => raised,
+    });
+    harness = await connectTools({ graphql, grantedScopes: ['reports:write', 'reports:read'] });
+    const result = await harness.call('raise_appeal', { reportId: 'r1', adjudicationId: 'a1', grounds });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain('Nothing was sent');
     expect(approvals.created).toHaveLength(0);
     expect(withoutLookups(graphql.calls)).toEqual([]);
   });

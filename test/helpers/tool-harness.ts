@@ -24,7 +24,7 @@ import { createMcpHandler } from '@modelcontextprotocol/server';
 
 import type { AuthMode } from '../../src/errors.js';
 import type { GraphQLClient } from '../../src/graphql/client.js';
-import { silentLogger } from '../../src/logger.js';
+import { type Logger, silentLogger } from '../../src/logger.js';
 import { SCOPES, type Scope } from '../../src/scopes.js';
 import { FAKE_WEB_URL } from './fake-graphql.js';
 import { REPORTER_ID } from './report-fixtures.js';
@@ -64,6 +64,8 @@ export interface HarnessOptions {
   };
   /** Delay before the test client answers the URL elicitation: time the user spends on the review page. */
   readonly openDelayMs?: number;
+  /** The server's logger (default: silent), for a test that reads what reaches the log only. */
+  readonly logger?: Logger;
 }
 
 export interface ElicitationPrompt {
@@ -141,7 +143,7 @@ export const connectTools = async (options: HarnessOptions): Promise<Harness> =>
     buildServer({
       mode: options.mode ?? 'local',
       graphql: options.graphql,
-      logger: silentLogger,
+      logger: options.logger ?? silentLogger,
       grantedScopes: () => Promise.resolve(scopes),
       viewerId: () =>
         Promise.resolve(options.viewerId === null ? undefined : (options.viewerId ?? REPORTER_ID)),

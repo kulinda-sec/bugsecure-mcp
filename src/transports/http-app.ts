@@ -54,7 +54,11 @@ export interface HttpAppOptions {
   readonly exchanger: TokenExchanger;
   readonly logger: Logger;
   readonly tools?: readonly AnyTool[];
-  /** Outbound fetch for GraphQL (tests). */
+  /**
+   * Outbound fetch for GraphQL (tests). It must not retry a written request except after a 421
+   * (Misdirected Request), as Node's own fetch does: the API client takes a refused connection as
+   * proof that the API ran nothing for the request (see `GraphQLClientOptions.fetch`).
+   */
   readonly fetch?: FetchFn;
   /** Clock for the rate limiter (tests). */
   readonly now?: () => number;
@@ -184,6 +188,10 @@ export const createHttpApp = (options: HttpAppOptions): HttpApp => {
   // When each request arrived, by the same identity: the call's deadline runs from there, so the
   // time authentication and a cold token exchange took is not spent twice.
   const arrivedAt = new WeakMap<AuthInfo, number>();
+  // The requests whose call may have written, by the same identity (a write answered, or one whose
+  // answer was lost): their answer says what was or may have been written, and is delivered
+  // whatever happened to the token after the write.
+  const wrote = new WeakSet<AuthInfo>();
   const requestDeadlineMs = Math.min(CLIENT_REQUEST_DEADLINE_MS, config.requestTimeoutMs * 3);
 
   const handler: McpHttpHandler = createMcpHandler(
@@ -227,6 +235,9 @@ export const createHttpApp = (options: HttpAppOptions): HttpApp => {
         }),
         deadlineAt: () =>
           (authInfo ? (arrivedAt.get(authInfo) ?? Date.now()) : Date.now()) + requestDeadlineMs,
+        onMayHaveWritten: () => {
+          if (authInfo) wrote.add(authInfo);
+        },
         writeTimeoutMs: config.requestTimeoutMs,
         rateLimit: (toolName) => {
           const user = JSON.stringify([subject.subject]);
@@ -442,7 +453,11 @@ export const createHttpApp = (options: HttpAppOptions): HttpApp => {
     // 401 that makes the client refresh its token and retry, instead of
     // showing the user an error it would recover from by itself. An SSE answer
     // is already on its way; the client's next request gets the 401 above.
-    if (options.exchanger.isRefused(subject) && isJsonResponse(response)) {
+    // Not when the call may have written first (a grade, then its read-back
+    // refused; a write whose answer was lost, then its resend refused): its
+    // answer says so and must not be retried under a new approval, so it is
+    // delivered, and the 401 still meets the next request.
+    if (options.exchanger.isRefused(subject) && isJsonResponse(response) && !wrote.has(authInfo)) {
       await response.body?.cancel();
       logger.info('rejected access token', { why: TOKEN_REFUSED });
       return unauthorized(request, 'invalid_token', TOKEN_REFUSED);

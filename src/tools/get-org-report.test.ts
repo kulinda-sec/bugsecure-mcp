@@ -66,6 +66,37 @@ describe('get_org_report', () => {
     });
   });
 
+  it('reads a report with an attachment whose upload never arrived', async () => {
+    const report = reportDetail('r1', {
+      attachments: [
+        {
+          id: 'att1',
+          fileName: 'poc.mp4',
+          contentType: 'video/mp4',
+          fileSize: null,
+          scanStatus: 'MISSING',
+          fileAccess: 'MISSING',
+        },
+      ],
+    });
+    const graphql = fakeGraphQL({
+      GetOrgReport: () => ({
+        report: { ...report, assignedTriage: null },
+        reportComments: [],
+        reportTransitions: [],
+        reportAdjudication: null,
+        reportAppeals: [],
+      }),
+    });
+    harness = await connectTools({ graphql, grantedScopes: ['triage:read'], viewerId: 'triager-1' });
+
+    const result = await harness.call('get_org_report', { reportId: 'r1' });
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject({
+      report: { attachments: [{ id: 'att1', fileSize: null, scanStatus: 'MISSING', fileAccess: 'MISSING' }] },
+    });
+  });
+
   it('reports a missing report as not found', async () => {
     const graphql = fakeGraphQL({
       GetOrgReport: () => ({

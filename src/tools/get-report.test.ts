@@ -349,6 +349,28 @@ describe('get_report', () => {
     });
   });
 
+  // The upload never arrived: the API keeps the attachment and says there is nothing to open.
+  it('reads a report with an attachment whose upload never arrived', async () => {
+    const report = reportDetail('r1', {
+      attachments: [
+        {
+          id: 'att1',
+          fileName: 'poc.mp4',
+          contentType: 'video/mp4',
+          fileSize: null,
+          scanStatus: 'MISSING',
+          fileAccess: 'MISSING',
+        },
+      ],
+    });
+    harness = await connectTools({ graphql: withReport(report) });
+    const result = await harness.call('get_report', { reportId: 'r1' });
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject({
+      report: { attachments: [{ id: 'att1', fileSize: null, scanStatus: 'MISSING', fileAccess: 'MISSING' }] },
+    });
+  });
+
   it('passes the API’s deadline state through', async () => {
     harness = await connectTools({
       graphql: withReport(reportDetail('r1', { isOverdue: true, awaitingGrade: true })),

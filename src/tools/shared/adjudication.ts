@@ -57,7 +57,9 @@ export const AdjudicationSchema = z
     side: SideSchema,
     awaitingCriticalReview: z
       .boolean()
-      .describe('An organisation’s CRITICAL grade, provisional until BugSecure reviews it.'),
+      .describe(
+        'An organisation’s CRITICAL, provisional until BugSecure reviews it (bug bounty programmes only).',
+      ),
     criticalReviewDueAt: timestamp().nullable().describe('When that review lapses; the grade then stands.'),
     criticalReview: z
       .object({

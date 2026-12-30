@@ -48,7 +48,7 @@ export const updateMyProfile = defineTool({
         .describe('Country as an ISO 3166-1 alpha-2 code (SN, CI, FR…), or an empty string to clear it.'),
     })
     .refine((v) => v.bio !== undefined || v.website !== undefined || v.country !== undefined, {
-      message: 'Give at least one of `bio`, `website` or `country`.',
+      error: 'Give at least one of `bio`, `website` or `country`.',
     }),
   output: z.object({
     profile: z.object({

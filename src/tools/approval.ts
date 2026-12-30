@@ -65,7 +65,8 @@ import {
 } from '@modelcontextprotocol/server';
 
 import { canonicalJson, randomToken, sha256Base64Url } from '../crypto.js';
-import type { GraphQLClient } from '../graphql/client.js';
+import { BugSecureError } from '../errors.js';
+import { type GraphQLClient, RequestNotSentError } from '../graphql/client.js';
 import {
   type AgentApprovalRefFragment,
   type AgentApprovalStatus,
@@ -77,7 +78,7 @@ import type { Logger } from '../logger.js';
 import { validateReviewUrl, webOrigin } from './approval-url.js';
 import type { Parts, WritePayload } from './define-tool.js';
 import { CHECK_BEFORE_REAPPROVING } from './shared/request-id.js';
-import { resendingLostWrites } from './shared/write-retry.js';
+import { ASK_AGAIN_HINT, NOT_ASKED, resendingLostWrites } from './shared/write-retry.js';
 
 /** Key of our single entry in `inputRequests` / `inputResponses`. */
 export const APPROVAL_INPUT_KEY = 'approval';
@@ -518,6 +519,11 @@ export class ApprovalGate {
     }
   }
 
+  /** When the answers of this call's approval requests are due: its deadline less the margin kept to send the result. */
+  #answerBy(call: ApprovalCall): number {
+    return call.deadlineAt - this.#answerMarginMs;
+  }
+
   /** An approval of this exact payload the API already holds: approved (use it), pending (show it again), or none. */
   async #find(
     call: ApprovalCall,
@@ -527,11 +533,23 @@ export class ApprovalGate {
     | { readonly kind: 'pending'; readonly approval: AgentApprovalRefFragment }
     | { readonly kind: 'none' }
   > {
-    const { myAgentApprovals } = await call.graphql.request(
-      ListMyAgentApprovalsDocument,
-      { clientDigest: digest, statuses: [...STATUSES_TO_REUSE] },
-      { signal: call.signal },
-    );
+    let myAgentApprovals: readonly AgentApprovalRefFragment[];
+    try {
+      ({ myAgentApprovals } = await call.graphql.request(
+        ListMyAgentApprovalsDocument,
+        { clientDigest: digest, statuses: [...STATUSES_TO_REUSE] },
+        { signal: call.signal, answerBy: this.#answerBy(call) },
+      ));
+    } catch (error) {
+      if (!call.signal.aborted && error instanceof RequestNotSentError && error.reason === 'due') {
+        throw new BugSecureError(
+          'CALL_DEADLINE',
+          `${NOT_ASKED}: this call ran out of time before BugSecure could be asked about this change.`,
+          { hint: ASK_AGAIN_HINT, cause: error },
+        );
+      }
+      throw error;
+    }
     const now = Date.now();
     const live = myAgentApprovals.filter((a) => effectiveStatus(a, now) === a.status);
     const approved = live.find((a) => a.status === 'APPROVED');
@@ -556,7 +574,12 @@ export class ApprovalGate {
     const logger = this.#options.logger;
     // A registration whose answer was lost is resent once under the same key: the API answers
     // a duplicate key with the same approval (./shared/write-retry.ts).
-    const { createAgentApproval } = await resendingLostWrites(call.graphql, { logger }).request(
+    // Bounded by the call's deadline, as the write is: an approval is never registered for a call
+    // that has already answered. Its answers are a registration's, not a change's (`WriteSubject`).
+    const { createAgentApproval } = await resendingLostWrites(call.graphql, {
+      logger,
+      subject: 'registration',
+    }).request(
       CreateAgentApprovalDocument,
       {
         input: {
@@ -565,7 +588,7 @@ export class ApprovalGate {
         },
         clientRequestId: randomToken(16),
       },
-      { signal: call.signal },
+      { signal: call.signal, answerBy: this.#answerBy(call) },
     );
     logger.info('approval created', { approvalId: createAgentApproval.id, parts: payload.parts.length });
     return createAgentApproval;

@@ -196,4 +196,13 @@ describe('update_report_status', () => {
     const tool = (await harness.client.listTools()).tools.find((t) => t.name === 'update_report_status');
     expect(tool?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
   });
+
+  it('says BugSecure takes over an overdue report on bug bounty programmes only', async () => {
+    harness = await connectTools({ graphql: fakeGraphQL({}), grantedScopes: [...TRIAGER] });
+    const tool = (await harness.client.listTools()).tools.find((t) => t.name === 'update_report_status');
+    expect(tool?.description).toContain(
+      'so grade the report (grade_report); on a bug bounty programme BugSecure may take it over when the ' +
+        'deadline passes.',
+    );
+  });
 });

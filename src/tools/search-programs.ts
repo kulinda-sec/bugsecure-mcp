@@ -42,7 +42,7 @@ export const searchPrograms = defineTool({
     .refine(
       (v) =>
         !v.invited || [v.query, v.organizationId, v.minReward, v.maxReward].every((f) => f === undefined),
-      { message: 'invited: true takes no other filter.' },
+      { error: 'invited: true takes no other filter.' },
     ),
   output: z.object({
     programs: z.array(ProgramSummarySchema),

@@ -52,8 +52,15 @@ const SCAN_STATUSES = [
   'CLEAN',
   'INFECTED',
   'UNSCANNABLE',
+  'MISSING',
 ] as const satisfies readonly ScanStatus[];
-const FILE_ACCESS = ['VIEW', 'DOWNLOAD', 'PENDING', 'REFUSED'] as const satisfies readonly FileAccess[];
+const FILE_ACCESS = [
+  'VIEW',
+  'DOWNLOAD',
+  'PENDING',
+  'REFUSED',
+  'MISSING',
+] as const satisfies readonly FileAccess[];
 export const SIDES = ['ORGANIZATION', 'PLATFORM'] as const satisfies readonly AdjudicationSide[];
 
 /**
@@ -85,7 +92,9 @@ const ReportCoreSchema = z.object({
   reporter: UserRefSchema,
   triageDueAt: timestamp().nullable().describe('Grading deadline.'),
   awaitingGrade: z.boolean().describe('Ungraded and not ruled out.'),
-  isOverdue: z.boolean().describe('Awaiting a grade past the deadline: BugSecure may grade it.'),
+  isOverdue: z
+    .boolean()
+    .describe('Awaiting a grade past the deadline: on a bug bounty programme, BugSecure may grade it.'),
 });
 
 export const ReportSummarySchema = ReportCoreSchema.extend({
@@ -106,7 +115,11 @@ export const AttachmentSchema = z.object({
   contentType: code('mime-type').nullable(),
   fileSize: z.number().int().nullable().describe('Bytes; null until BugSecure verified the file.'),
   scanStatus: z.enum(SCAN_STATUSES),
-  fileAccess: z.enum(FILE_ACCESS).describe('Opening it on the BugSecure website (never here).'),
+  fileAccess: z
+    .enum(FILE_ACCESS)
+    .describe(
+      'Opening it on the BugSecure website (never here). MISSING: the upload never arrived, so there is nothing to open.',
+    ),
 });
 
 /** Longest text field returned in full unless the caller asks for everything. */

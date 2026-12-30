@@ -5,10 +5,12 @@ import {
   fakeAgentApprovals,
   fakeGraphQL,
   type OperationHandler,
+  operationNameOf,
   withoutLookups,
 } from '../../test/helpers/fake-graphql.js';
 import { connectTools, type Harness, textOf } from '../../test/helpers/tool-harness.js';
 import { BugSecureError } from '../errors.js';
+import { type AccessTokenProvider, createGraphQLClient } from '../graphql/client.js';
 import { partRequestId } from './shared/request-id.js';
 
 const WRITER = ['notifications:write'] as const;
@@ -172,6 +174,95 @@ describe('mark_notifications_read — the call’s deadline', () => {
     expect(text).toContain('Call the tool again for what remains');
     expect(graphql.calls.filter((c) => c.operation === 'MarkNotificationRead')).toHaveLength(1);
     expect(approvals.created).toHaveLength(1);
+  });
+
+  it('says a later part was not written when its access token came too late, after the parts it marked', async () => {
+    // The API client itself, over a fake transport: n1 is marked, then a token refresh outlasts the call.
+    const backend = api();
+    const sent: string[] = [];
+    let refreshing = false;
+    const fetch = async (_url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const { query, variables } = JSON.parse(init?.body as string) as {
+        query: string;
+        variables: Record<string, unknown>;
+      };
+      const operation = operationNameOf({ toString: () => query });
+      sent.push(operation);
+      const data = await backend.graphql.request({ toString: () => query }, variables);
+      if (operation === 'MarkNotificationRead') refreshing = true;
+      return new Response(JSON.stringify({ data }), { headers: { 'content-type': 'application/json' } });
+    };
+    const tokens: AccessTokenProvider = {
+      getAccessToken: () =>
+        refreshing
+          ? new Promise((resolve) =>
+              setTimeout(() => {
+                resolve('t2');
+              }, 2_500),
+            )
+          : Promise.resolve('t1'),
+      invalidate: () => undefined,
+    };
+    harness = await connectTools({
+      graphql: createGraphQLClient({ url: 'https://api.test/graphql', tokens, timeoutMs: 20_000, fetch }),
+      grantedScopes: [...WRITER],
+      gate: { pollBudgetMs: 400 },
+      timing: {
+        deadlineAt: () => Date.now() + 1_500,
+        writeTimeoutMs: 500,
+        answerMarginMs: 500,
+        minWriteAttemptMs: 200,
+      },
+    });
+    const result = await harness.call('mark_notifications_read', { ids: ['n1', 'n2', 'n3'] });
+    expect(result.isError).toBe(true);
+    const text = textOf(result);
+    expect(text).toContain('Marked n1 read, then n2 failed; the rest were not sent.');
+    expect(text).toContain('This attempt did not write this change');
+    expect(text).not.toContain('Nothing was written');
+    expect(text).not.toContain('may already have been made');
+    expect(sent.filter((o) => o === 'MarkNotificationRead')).toHaveLength(1);
+  });
+
+  it('keeps “sign in again” for a later part whose answer was lost and whose resend the session then failed', async () => {
+    // n1 is marked; n2's answer is lost, its resend is refused for its token, and the session has expired.
+    const backend = api();
+    let marks = 0;
+    let expired = false;
+    const fetch = async (_url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const { query, variables } = JSON.parse(init?.body as string) as {
+        query: string;
+        variables: Record<string, unknown>;
+      };
+      if (operationNameOf({ toString: () => query }) === 'MarkNotificationRead') {
+        marks += 1;
+        if (marks === 2) return new Response('<html>bad gateway</html>', { status: 502 });
+        if (marks === 3) return new Response('', { status: 401 });
+      }
+      const data = await backend.graphql.request({ toString: () => query }, variables);
+      return new Response(JSON.stringify({ data }), { headers: { 'content-type': 'application/json' } });
+    };
+    const tokens: AccessTokenProvider = {
+      getAccessToken: () =>
+        expired
+          ? Promise.reject(
+              new BugSecureError('SESSION_EXPIRED', 'The BugSecure session has expired or was revoked.'),
+            )
+          : Promise.resolve('t1'),
+      invalidate: () => {
+        expired = true;
+      },
+    };
+    harness = await connectTools({
+      graphql: createGraphQLClient({ url: 'https://api.test/graphql', tokens, timeoutMs: 20_000, fetch }),
+      grantedScopes: [...WRITER],
+    });
+    const text = textOf(await harness.call('mark_notifications_read', { ids: ['n1', 'n2', 'n3'] }));
+    expect(text).toContain('Marked n1 read, then n2 failed; the rest were not sent.');
+    expect(text).toContain('The BugSecure session has expired or was revoked.');
+    expect(text).toContain('The first request may still have been made.');
+    expect(text).toMatch(/Ask the user to run `[^`]+ login`[^\n]*\. The change may already have been made\./);
+    expect(marks).toBe(3);
   });
 
   it('reports a part whose answer did not arrive in time as an unknown outcome, after the parts it confirmed', async () => {

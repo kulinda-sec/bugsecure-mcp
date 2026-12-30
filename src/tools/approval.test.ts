@@ -18,6 +18,7 @@ import {
   type FakeGraphQL,
   lookups,
   type OperationHandler,
+  operationNameOf,
 } from '../../test/helpers/fake-graphql.js';
 import { REPORTER_ID } from '../../test/helpers/report-fixtures.js';
 import {
@@ -38,7 +39,9 @@ import {
   testGate,
   textOf,
 } from '../../test/helpers/tool-harness.js';
-import { BugSecureError } from '../errors.js';
+import { BugSecureError, describeError } from '../errors.js';
+import { type GraphQLClient, RequestNotSentError } from '../graphql/client.js';
+import { MIN_RESEND_MS, NOT_SENT_RETRY_WAIT_MS, REGISTRATION_UNKNOWN_HINT } from './shared/write-retry.js';
 import { mapGraphQLErrors } from '../graphql/errors.js';
 import { createLogger, silentLogger } from '../logger.js';
 import { SCOPES } from '../scopes.js';
@@ -921,6 +924,162 @@ describe('aborting while waiting', () => {
     await expect(waiting).rejects.toThrow('client went away');
     expect(approvals.created[0]?.polls).toBe(1);
     expect(writesIn(graphql)).toEqual([]);
+  });
+});
+
+// The lookup and the registration of an approval are bounded by the call's deadline, as the write is: an
+// approval is never registered for a call that has already answered.
+describe('asking for an approval within the call', () => {
+  const payload: WritePayload = {
+    action: 'comment on one of your reports',
+    parts: [
+      mutation(AddReportCommentDocument, { input: { reportId: 'r1', content: 'a', isInternal: false } }),
+    ],
+  };
+  const ctx = {
+    mcpReq: { requestState: () => undefined, inputResponses: undefined },
+  } as never as ServerContext;
+  /** As the API client does: nothing is sent once the answer is due; and, if asked, a passing token failure first. */
+  const api = (failFirstRegistration: boolean) => {
+    const approvals = fakeAgentApprovals('pending');
+    const inner = fakeGraphQL({ ...lookups(), ...approvals.handlers });
+    const registered: number[] = [];
+    let failed = !failFirstRegistration;
+    const graphql: GraphQLClient = {
+      request: (document, variables, options) => {
+        if (options?.answerBy !== undefined && Date.now() >= options.answerBy)
+          return Promise.reject(new RequestNotSentError(false));
+        if (operationNameOf(document) === 'CreateAgentApproval') {
+          if (!failed) {
+            failed = true;
+            return Promise.reject(
+              new RequestNotSentError(
+                false,
+                new BugSecureError(
+                  'UPSTREAM_UNAVAILABLE',
+                  'Could not obtain BugSecure API access for this connection.',
+                ),
+              ),
+            );
+          }
+          registered.push(Date.now());
+        }
+        return inner.request(document, variables, options);
+      },
+    };
+    return { approvals, graphql, inner, registered };
+  };
+  const check = (graphql: GraphQLClient, deadlineAt: number) =>
+    testGate({ answerMarginMs: 0 }).check(
+      {
+        toolName: 'add_report_comment',
+        args: { reportId: 'r1', content: 'a' },
+        ctx,
+        clientCapabilities: { elicitation: { url: {} } },
+        graphql,
+        signal: new AbortController().signal,
+        deadlineAt,
+      },
+      () => Promise.resolve(payload),
+    );
+
+  it('registers nothing when a passing token failure leaves no time for the wait and the try', async () => {
+    const { approvals, graphql, registered } = api(true);
+    const error: unknown = await check(graphql, Date.now() + 350).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(BugSecureError);
+    expect((error as BugSecureError).message).toMatch(
+      /^Nothing was sent, and the user was not asked to approve anything/,
+    );
+    expect((error as BugSecureError).message).not.toContain('this change');
+    expect(registered).toEqual([]);
+    expect(approvals.created).toHaveLength(0);
+  });
+
+  it('registers before the deadline when there is time, after the wait when a passing failure needs it', async () => {
+    for (const [failFirst, left] of [
+      [false, 1_200],
+      [true, NOT_SENT_RETRY_WAIT_MS + MIN_RESEND_MS + 300],
+    ] as const) {
+      const { approvals, graphql, registered } = api(failFirst);
+      const deadline = Date.now() + left;
+      const outcome = await check(graphql, deadline);
+      expect(outcome.kind).toBe('respond');
+      expect(approvals.created).toHaveLength(1);
+      expect(registered).toHaveLength(1);
+      expect(registered[0]).toBeLessThan(deadline);
+    }
+  });
+
+  it('asks nothing when the answer is due before BugSecure could be asked about the change', async () => {
+    const { approvals, graphql, inner } = api(false);
+    const error: unknown = await check(graphql, Date.now() - 1).catch((e: unknown) => e);
+    expect((error as BugSecureError).message).toBe(
+      'Nothing was sent, and the user was not asked to approve anything: this call ran out of time before ' +
+        'BugSecure could be asked about this change.',
+    );
+    // The lookup itself was held back, not only the registration after it.
+    expect(inner.calls.map((c) => c.operation)).toEqual([]);
+    expect(approvals.created).toHaveLength(0);
+  });
+
+  // A registration's own answers (WriteSubject in ./shared/write-retry.ts): it changes nothing.
+  it('says a registration whose answer was lost twice may be registered; calling again finds it', async () => {
+    const approvals = fakeAgentApprovals('pending');
+    // BugSecure registers it, and both answers are lost.
+    const graphql = fakeGraphQL({
+      ...lookups(),
+      ...approvals.handlers,
+      CreateAgentApproval: (v) => {
+        approvals.handlers.CreateAgentApproval?.(v);
+        throw new BugSecureError('UPSTREAM_UNAVAILABLE', 'The BugSecure API timed out.');
+      },
+    });
+    const error: unknown = await check(graphql, Date.now() + 5_000).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(BugSecureError);
+    const text = describeError(error as BugSecureError, 'local');
+    expect(text).toContain('BugSecure did not confirm the request for the user’s approval');
+    expect(text).toContain(
+      'It may have been registered, but nothing was changed, and this call did not ask the user.',
+    );
+    expect((error as BugSecureError).hint).toBe(REGISTRATION_UNKNOWN_HINT);
+    expect(text).not.toContain('may already have been made');
+    expect(text).not.toContain('this change');
+    expect(graphql.calls.filter((c) => c.operation === 'CreateAgentApproval')).toHaveLength(2);
+    expect(approvals.created).toHaveLength(1);
+
+    // As the hint says: the same call again finds the request and asks the user about it, once.
+    const again = await check(fakeGraphQL({ ...lookups(), ...approvals.handlers }), Date.now() + 5_000);
+    expect(again.kind).toBe('respond');
+    expect(approvals.created).toHaveLength(1);
+  });
+
+  it('says a registration refused for its access token was refused, and that the user was not asked', async () => {
+    const approvals = fakeAgentApprovals('pending');
+    const inner = fakeGraphQL({ ...lookups(), ...approvals.handlers });
+    // As the API client says it: sent once, refused (401), and no fresh token could be had.
+    const graphql: GraphQLClient = {
+      request: (document, variables, options) =>
+        operationNameOf(document) === 'CreateAgentApproval'
+          ? Promise.reject(
+              new RequestNotSentError(
+                true,
+                new BugSecureError('SESSION_EXPIRED', 'The BugSecure session has expired or was revoked.', {
+                  hint: 'Sign in again.',
+                }),
+              ),
+            )
+          : inner.request(document, variables, options),
+    };
+    const error: unknown = await check(graphql, Date.now() + 5_000).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(BugSecureError);
+    expect((error as BugSecureError).code).toBe('SESSION_EXPIRED');
+    expect((error as BugSecureError).message).toBe(
+      'The request for the user’s approval was refused for its access token, and no fresh one could be had ' +
+        'to send it again: the user was not asked to approve anything. The BugSecure session has expired or ' +
+        'was revoked.',
+    );
+    expect((error as BugSecureError).hint).toBe('Sign in again.');
+    expect(approvals.created).toHaveLength(0);
   });
 });
 

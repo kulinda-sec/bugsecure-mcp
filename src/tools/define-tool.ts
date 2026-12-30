@@ -66,7 +66,7 @@ import {
 } from './approval.js';
 import { publish } from './json-schema.js';
 import { partRequestId } from './shared/request-id.js';
-import { resendingLostWrites } from './shared/write-retry.js';
+import { approvedNotSent, resendingLostWrites } from './shared/write-retry.js';
 
 /**
  * MCP tool annotations. All four hints are REQUIRED here (they are optional in
@@ -89,6 +89,14 @@ export interface ToolContext {
   readonly graphql: GraphQLClient;
   /** Aborted when the client cancels the call; pass it to `graphql.request` and `send`. */
   readonly signal: AbortSignal;
+  /**
+   * When the call's API answers are due (absolute, ms): its deadline less the time kept to send the
+   * result. The approved write is bounded by it, and the approval's wait leaves time for that write
+   * only: pass it with `signal` to a read made after the write (`{ signal, answerBy }`). The framework
+   * always sets it; it is optional so that a context built by hand (a test double) needs none, and a
+   * request without it is bounded by the API client's own timeout.
+   */
+  readonly answerBy?: number;
   readonly logger: Logger;
   /** Scopes on this session's token (always includes the tool's `requiredScopes`). */
   readonly granted: ReadonlySet<Scope>;
@@ -394,6 +402,13 @@ export interface RegisterToolsOptions {
   readonly answerMarginMs?: number | undefined;
   /** The least a write attempt is given; under it the part is not started (tests shorten it). */
   readonly minWriteAttemptMs?: number | undefined;
+  /**
+   * Called when this call may have written: an approved write was answered, or its answer was lost
+   * (the rule: `WriteRetryOptions.onMayHaveWritten`). Its answer says what was or may have been
+   * written, which the transport must deliver (hosted: never swapped for a 401 that would have it
+   * retried under a new approval).
+   */
+  readonly onMayHaveWritten?: (() => void) | undefined;
 }
 
 /** One tools/call round, as the framework needs it. */
@@ -464,6 +479,10 @@ export const partKey = (base: string, index: number, count: number): string => {
   return count === 1 ? base : partRequestId(base, index);
 };
 
+/** When a call's API answers are due: its deadline less the time kept to send the result. */
+const answerDue = (timing: { readonly deadlineAt: number; readonly answerMarginMs?: number }): number =>
+  timing.deadlineAt - (timing.answerMarginMs ?? POLL_ANSWER_MARGIN_MS);
+
 /**
  * The handles a handler writes through, one per approved part. Each sends
  * its part once (a second `send` is a defect and throws: the one resend of a
@@ -499,10 +518,13 @@ export const approvedWrite = (
           timing.minWriteAttemptMs ?? MIN_WRITE_ATTEMPT_MS,
         );
         if (attemptMs === null) {
+          // Before the first part, nothing of this call went out: the approval is unused, and the same
+          // call sends it at once. Later, what remains is another payload, approved anew (the code's hint).
           return Promise.reject(
             new BugSecureError(
               'CALL_DEADLINE',
               `Part ${String(index + 1)} of ${String(parts.length)} was not sent.`,
+              index === 0 ? approvedNotSent() : {},
             ),
           );
         }
@@ -512,7 +534,7 @@ export const approvedWrite = (
         // allows, and otherwise reported as an outcome to check before the user is asked again.
         return part.perform(graphql, partKey(clientRequestId, index, parts.length), {
           signal: options.signal ?? signal,
-          answerBy: timing.deadlineAt - (timing.answerMarginMs ?? POLL_ANSWER_MARGIN_MS),
+          answerBy: answerDue(timing),
         });
       },
     };
@@ -606,6 +628,7 @@ const executeTool = async (
     const context: ToolContext = {
       graphql: options.graphql,
       signal: call.signal,
+      answerBy: answerDue(timing),
       logger,
       granted,
       viewerId: await options.viewerId?.(),
@@ -645,7 +668,11 @@ const executeTool = async (
       approved = approvedWrite(
         outcome.payload.parts,
         outcome.clientRequestId,
-        resendingLostWrites(context.graphql, { logger }),
+        resendingLostWrites(context.graphql, {
+          logger,
+          approved: true,
+          onMayHaveWritten: options.onMayHaveWritten,
+        }),
         call.signal,
         timing,
       );

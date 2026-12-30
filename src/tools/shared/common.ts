@@ -21,7 +21,7 @@ import * as z from 'zod';
 
 import { hasControlCharacters, hiddenCharacter, isUntrustedBlock, untrusted } from '../../untrusted.js';
 
-/** A taxonomy node: a dotted snake_case path, e.g. `cross_site_scripting_xss.stored.non_privileged_user_to_anyone`. */
+/** A taxonomy node: a dotted snake_case path, e.g. `cross_site_scripting_xss.stored.non_admin_to_anyone`. */
 const NODE = String.raw`[a-z0-9_]{1,100}(?:\.[a-z0-9_]{1,100}){0,9}`;
 /** A CVSS 3.1 or 4.0 vector: `CVSS:<version>` then `/METRIC:value` pairs. */
 const CVSS = String.raw`CVSS:(?:3\.1|4\.0)(?:\/[A-Za-z]{1,4}:[A-Za-z]{1,8}){1,40}`;

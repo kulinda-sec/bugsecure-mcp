@@ -110,6 +110,7 @@ export type CurrencyCode =
 
 export type FileAccess =
   | 'DOWNLOAD'
+  | 'MISSING'
   | 'PENDING'
   | 'REFUSED'
   | 'VIEW';
@@ -204,6 +205,7 @@ export type SaveDisclosureInput = {
 export type ScanStatus =
   | 'CLEAN'
   | 'INFECTED'
+  | 'MISSING'
   | 'PENDING'
   | 'SCANNING'
   | 'UNSCANNABLE';
@@ -452,6 +454,13 @@ export type GradeReportMutationVariables = Exact<{
 
 export type GradeReportMutation = { readonly adjudicateReport: { readonly id: string, readonly reference: string, readonly reportId: string, readonly adjudicationId: string, readonly status: CertificateStatus, readonly graderSide: AdjudicationSide, readonly currency: string, readonly grossAmount: number, readonly withheldAmount: number, readonly netAmount: number, readonly issuedAt: string, readonly appealClosesAt: string, readonly dueAt: string } | null };
 
+export type GetGradeReviewStateQueryVariables = Exact<{
+  reportId: string | number;
+}>;
+
+
+export type GetGradeReviewStateQuery = { readonly reportAdjudication: { readonly awaitingCriticalReview: boolean, readonly supersedesId: string | null, readonly criticalReview: { readonly outcome: CriticalReviewOutcome } | null } | null };
+
 export type ListBadgesQueryVariables = Exact<{ [key: string]: never; }>;
 
 
@@ -530,7 +539,7 @@ export type GetAppealTargetQueryVariables = Exact<{
 }>;
 
 
-export type GetAppealTargetQuery = { readonly report: { readonly id: string, readonly reporter: { readonly id: string } } | null, readonly reportAdjudication: { readonly id: string } | null };
+export type GetAppealTargetQuery = { readonly report: { readonly id: string, readonly reporter: { readonly id: string } } | null, readonly reportAdjudication: { readonly id: string, readonly awaitingCriticalReview: boolean } | null };
 
 export type MarkNotificationReadMutationVariables = Exact<{
   id: string | number;
@@ -1510,6 +1519,17 @@ export const GradeReportDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<GradeReportMutation, GradeReportMutationVariables>;
+export const GetGradeReviewStateDocument = new TypedDocumentString(`
+    query GetGradeReviewState($reportId: ID!) {
+  reportAdjudication(reportId: $reportId) {
+    awaitingCriticalReview
+    criticalReview {
+      outcome
+    }
+    supersedesId
+  }
+}
+    `) as unknown as TypedDocumentString<GetGradeReviewStateQuery, GetGradeReviewStateQueryVariables>;
 export const ListBadgesDocument = new TypedDocumentString(`
     query ListBadges {
   badgeCatalog {
@@ -1733,6 +1753,7 @@ export const GetAppealTargetDocument = new TypedDocumentString(`
   }
   reportAdjudication(reportId: $reportId) {
     id
+    awaitingCriticalReview
   }
 }
     `) as unknown as TypedDocumentString<GetAppealTargetQuery, GetAppealTargetQueryVariables>;

@@ -51,7 +51,10 @@ export const fakeGraphQL = (handlers: Record<string, OperationHandler>): FakeGra
       }
       // Like the real client: a cancelled request is given up on with the caller's reason, and one
       // not answered by `answerBy` is a timeout (typed UPSTREAM_UNAVAILABLE, so a write is resent).
-      const { signal, answerBy } = options;
+      const { signal } = options;
+      // A deadline that is not a finite time is none, as for the real client.
+      const answerBy =
+        options.answerBy !== undefined && Number.isFinite(options.answerBy) ? options.answerBy : undefined;
       if (signal === undefined && answerBy === undefined) return answer;
       return new Promise<TResult>((resolve, reject) => {
         const abort = (): void => {
@@ -145,7 +148,12 @@ export const withoutLookups = (calls: readonly RecordedCall[]): RecordedCall[] =
  * Spread into `fakeGraphQL({...lookups(), ...})` and override what a test needs.
  */
 export const lookups = (
-  overrides: { roles?: readonly string[]; reporterId?: string; adjudicationId?: string } = {},
+  overrides: {
+    roles?: readonly string[];
+    reporterId?: string;
+    adjudicationId?: string;
+    awaitingCriticalReview?: boolean;
+  } = {},
 ): Record<string, OperationHandler> => ({
   GetViewerRoles: () => ({ me: { id: 'triager-1', roles: overrides.roles ?? ['COMPANY_ADMIN'] } }),
   GetReportRef: (v) => ({
@@ -153,7 +161,10 @@ export const lookups = (
   }),
   GetAppealTarget: (v) => ({
     report: { id: v.reportId, reporter: { id: overrides.reporterId ?? 'researcher-1' } },
-    reportAdjudication: { id: overrides.adjudicationId ?? 'a1' },
+    reportAdjudication: {
+      id: overrides.adjudicationId ?? 'a1',
+      awaitingCriticalReview: overrides.awaitingCriticalReview ?? false,
+    },
   }),
   GetReportDisclosure: () => ({
     reportDisclosureDraft: {

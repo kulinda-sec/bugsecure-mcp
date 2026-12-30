@@ -9,7 +9,7 @@ const taxonomyProfile = {
   taxonomyVersion: 'v1.19.1',
   nodes: [
     {
-      id: 'cross_site_scripting_xss.stored.non_privileged_user_to_anyone',
+      id: 'cross_site_scripting_xss.stored.non_admin_to_anyone',
       name: 'Non-Privileged User to Anyone',
       priority: 2,
       cvssVector: 'CVSS:3.1/AV:N/AC:L/PR:L/UI:R/S:C/C:L/I:L/A:N',
@@ -23,11 +23,11 @@ const taxonomyProfile = {
       cweId: null,
     },
     {
-      id: 'server_security_misconfiguration.clickjacking.sensitive_click_based_action',
-      name: 'Sensitive Click-Based Action',
+      id: 'broken_access_control.privilege_escalation',
+      name: 'Privilege Escalation',
       priority: null,
       cvssVector: 'not a vector',
-      cweId: 'CWE-1021',
+      cweId: 'CWE-269',
     },
     { id: 'Not A Node Id', name: 'dropped', priority: 1, cvssVector: null, cweId: null },
   ],
@@ -56,9 +56,9 @@ describe('get_taxonomy', () => {
     expect(data).toMatchObject({ taxonomyId: 'bugcrowd-vrt', taxonomyVersion: 'v1.19.1', total: 3 });
     expect(data.nextOffset).toBeNull();
     expect(data.nodes.map((n) => n.id)).toEqual([
-      'cross_site_scripting_xss.stored.non_privileged_user_to_anyone',
+      'cross_site_scripting_xss.stored.non_admin_to_anyone',
       'cross_site_scripting_xss.reflected.non_self',
-      'server_security_misconfiguration.clickjacking.sensitive_click_based_action',
+      'broken_access_control.privilege_escalation',
     ]);
     expect(data.nodes[0]?.name).toMatch(/^<untrusted-content-[0-9a-f]{16} source="taxonomy:/);
     // A value that does not have the expected shape is dropped, never passed through.
@@ -72,7 +72,7 @@ describe('get_taxonomy', () => {
     const stored = await harness.call('get_taxonomy', { query: 'Stored XSS' });
     expect(stored.structuredContent).toMatchObject({
       total: 1,
-      nodes: [{ id: 'cross_site_scripting_xss.stored.non_privileged_user_to_anyone' }],
+      nodes: [{ id: 'cross_site_scripting_xss.stored.non_admin_to_anyone' }],
     });
 
     const first = await harness.call('get_taxonomy', { query: 'scripting', limit: 1 });

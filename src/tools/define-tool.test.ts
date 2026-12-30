@@ -23,11 +23,14 @@ import {
   requestDeadline,
   selectTools,
   SessionMemo,
+  type ToolContext,
   type ToolDefinition,
   ToolDefinitionError,
   type WritePayload,
 } from './define-tool.js';
 import { ALL_TOOLS } from './index.js';
+import { POLL_ANSWER_MARGIN_MS } from './approval.js';
+import { NOT_SENT_HINT } from './shared/write-retry.js';
 import { ExpiringLru } from '../lru.js';
 import { mapGraphQLErrors } from '../graphql/errors.js';
 
@@ -181,7 +184,21 @@ describe('approvedWrite', () => {
     expect(refused).toBeInstanceOf(BugSecureError);
     expect((refused as BugSecureError).code).toBe('CALL_DEADLINE');
     expect((refused as BugSecureError).message).toContain('Part 2 of 2 was not sent');
+    // What remains is another payload, approved anew: the code's own hint holds.
+    expect((refused as BugSecureError).hint).toBeUndefined();
     expect(graphql.calls.map((c) => c.variables.clientRequestId)).toEqual([`${base}-0`]);
+  });
+
+  // Nothing of the call was sent: the approval is unused, and the same call would send it at once.
+  it('says a first part not started is sent at once by an identical call, under the approval given', async () => {
+    const graphql = fakeGraphQL({ AddReportComment: () => ({ addReportComment: { id: 'c1' } }) });
+    const tight = { deadlineAt: Date.now() + 2_000 + 500, writeTimeoutMs: 20_000 };
+    const write = approvedWrite([samplePart()], base, graphql, signal, tight);
+    const refused = await write.part.send().catch((e: unknown) => e);
+    expect((refused as BugSecureError).code).toBe('CALL_DEADLINE');
+    expect((refused as BugSecureError).message).toContain('Part 1 of 1 was not sent');
+    expect((refused as BugSecureError).hint).toBe(NOT_SENT_HINT);
+    expect(graphql.calls).toEqual([]);
   });
 
   it('gives a write attempt only what is left of the call, not the API client’s whole timeout', async () => {
@@ -289,6 +306,35 @@ describe('invokeTool', () => {
       },
     } as unknown as Def;
     expect((await run(tool)).isError).toBeFalsy();
+  });
+
+  it('tells the handler when the call’s answers are due: its deadline less the margin kept to send it', async () => {
+    const seen: number[] = [];
+    const tool = {
+      ...base,
+      handler: (_input: unknown, context: { answerBy: number }) => {
+        seen.push(context.answerBy);
+        return Promise.resolve({ data: { n: 1 } });
+      },
+    } as unknown as Def;
+    const deadlineAt = (): number => 1_000_000;
+    await run(tool, { ...options, deadlineAt });
+    await run(tool, { ...options, deadlineAt, answerMarginMs: 300 });
+    expect(seen).toEqual([1_000_000 - POLL_ANSWER_MARGIN_MS, 999_700]);
+  });
+
+  // ToolContext is exported: a context built by hand, as a test double is, compiles without the
+  // deadline the framework always sets (the typecheck holds this test as much as the assertion).
+  it('accepts a context built by hand without a deadline', () => {
+    const context: ToolContext = {
+      graphql: fakeGraphQL({}),
+      signal: new AbortController().signal,
+      logger: silentLogger,
+      granted: new Set<Scope>(['programs:read']),
+      viewerId: undefined,
+      memo: new SessionMemo(),
+    };
+    expect(context.answerBy).toBeUndefined();
   });
 
   it('fails closed when a tool breaks its own output schema', async () => {
